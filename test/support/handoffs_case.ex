@@ -190,9 +190,9 @@ defmodule MWTClient.HandoffsCase do
 
   # The mwt command an agent runs in `cwd`, as in the VM: socat carries its
   # ask to the channel's socket and the answer back.
-  def cli(context, cwd) do
+  def cli(context, cwd, env \\ []) do
     run = mwt(context, cwd)
-    fn args -> run.(args, "bash", []) end
+    fn args -> run.(args, "bash", env) end
   end
 
   @doc """

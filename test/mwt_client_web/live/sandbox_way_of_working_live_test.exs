@@ -67,4 +67,45 @@ defmodule MWTClientWeb.SandboxWayOfWorkingLiveTest do
     view |> element("#way-of-working-example") |> render_click()
     refute has_element?(view, "#way-of-working-error")
   end
+
+  test "another window's changes refresh clean fields and preserve drafts and stale submissions",
+       %{
+         conn: conn,
+         username: username
+       } do
+    {:ok, first, _html} = live(conn, ~p"/tools/sandbox/settings")
+    {:ok, second, _html} = live(conn, ~p"/tools/sandbox/settings")
+
+    second
+    |> form("#features-form", features: %{way_of_working: "Draft from the second window."})
+    |> render_change()
+
+    first
+    |> form("#features-form",
+      features: %{timeline_recording: "true", host_notes: "Shared notes."}
+    )
+    |> render_submit()
+
+    send(second.pid, :refresh)
+    assert has_element?(second, "#timeline-recording option[value=true][selected]")
+    assert has_element?(second, "#host-notes", "Shared notes.")
+    assert has_element?(second, "#way-of-working-text", "Draft from the second window.")
+
+    # Submit a payload the second window sent before it received the refresh.
+    render_submit(second, "apply_features", %{
+      "features" => %{
+        "_base" => Jason.encode!(%{"timeline_recording" => "false", "host_notes" => ""}),
+        "timeline_recording" => "false",
+        "host_notes" => "",
+        "way_of_working" => "Draft from the second window."
+      }
+    })
+
+    assert Sandbox.snapshot(username).settings.timeline_recording
+    assert Sandbox.snapshot(username).settings.host_notes == "Shared notes."
+    assert Sandbox.snapshot(username).settings.way_of_working == "Draft from the second window."
+
+    send(first.pid, :refresh)
+    assert has_element?(first, "#way-of-working-text", "Draft from the second window.")
+  end
 end

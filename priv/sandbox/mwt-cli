@@ -501,12 +501,22 @@ identity() {
 # Sends one ask and prints MWT's answer. $2 is the status when MWT can't be
 # reached.
 exchange() {
+  local ask=$1 recording_thread=${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}
   if ! command -v socat >/dev/null 2>&1; then
     echo "mwt: socat is missing from this VM's image, so MWT can't be reached. Tell the user." >&2
     exit "$2"
   fi
+  if [ -n "$recording_thread" ]; then
+    ask="${ask%\}},\"timeline_thread\":$(json "$recording_thread")}"
+  fi
   # ignoreeof: the ask stays open until MWT answers and closes.
-  reply=$(printf '%s\n' "$1" | socat -t 1 -,ignoreeof "$channel" 2>/dev/null)
+  reply=$(printf '%s\n' "$ask" | socat -t 1 -,ignoreeof "$channel" 2>/dev/null)
+  case $(first_line "$reply") in
+    "timeline "*)
+      printf '%s\n' "$(first_line "${reply#timeline }")" >&2
+      reply=$(after_first "$reply")
+      ;;
+  esac
   if [ -z "$reply" ]; then
     echo "mwt: $unreachable" >&2
     exit "$2"

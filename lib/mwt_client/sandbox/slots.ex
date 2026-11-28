@@ -182,10 +182,14 @@ defmodule MWTClient.Sandbox.Slots do
   @take """
   set -e
   m=$1 p=$2 mode=$3 b=$4 start=$5 lock=$6 restore=$7 thread=$8 restore_base=$9
+  summary_task=${10}
   git -C "$m" worktree prune
   if [ "$mode" = resume ] && [ -n "$restore" ] && ! git -C "$m" rev-parse -q --verify "refs/heads/$b" >/dev/null; then
     git -C "$m" branch "$b" "$restore"
     git -C "$m" config "branch.$b.mwt-base" "${restore_base:-$start}"
+    if [ -n "$summary_task" ]; then
+      git -C "$m" config "branch.$b.mwt-summary-id" "$summary_task"
+    fi
   fi
   if [ -d "$p" ]; then
     if [ -n "$(git -C "$p" status --porcelain | head -n 1)" ]; then
@@ -627,7 +631,8 @@ defmodule MWTClient.Sandbox.Slots do
                  @lock,
                  Keyword.get(opts, :restore) || "",
                  thread || "",
-                 Keyword.get(opts, :restore_base) || ""
+                 Keyword.get(opts, :restore_base) || "",
+                 Keyword.get(opts, :summary_task) || ""
                ]) do
             {:ok, _} ->
               {:ok, %{slot | state: :clean, branch: task, free?: false, thread: thread}, outcome}

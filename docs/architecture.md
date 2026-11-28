@@ -425,9 +425,12 @@ the VM                           your machine                  a Git server
   optional detail. Projects opens on the latest four, with earlier entries
   a scroll away. Each handoff saves its own snapshot on submission and
   refreshes it on revision. A later handoff starts a new timeline even if
-  it reuses the branch. Older single-line entries appear as agent updates.
+  it reuses the branch. Reopening the latest handoff rejoins entries
+  recorded while it was ended. Resuming a pruned branch restores its task
+  ID. Older single-line entries appear as agent updates.
   Recording is a live Features preference, off by default, with overrides
-  by agent thread ID. Project commands teach the workflow when enabled.
+  by agent thread ID. An active thread gets guidance on its next MWT CLI
+  exchange after recording is enabled.
   Turning it off stops new entries and keeps existing timelines readable.
 - **A handoff is a task's exact commit,** with a title and notes, sent
   only when you ask. `mwt handoff` does every step that needs no

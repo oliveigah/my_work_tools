@@ -628,6 +628,8 @@ defmodule MWTClientWeb.HttpClientLiveTest do
   } do
     view |> element("#history-#{health_id}") |> render_click()
     render_async(view)
+    # Opening the history tab starts a separate task to load its body.
+    render_async(view)
 
     [tab_id] = view |> tab_ids() |> Enum.take(-1)
     viewer = "#response-body-#{tab_id} [data-code-view]"

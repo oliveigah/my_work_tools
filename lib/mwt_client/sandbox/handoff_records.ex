@@ -20,7 +20,7 @@ defmodule MWTClient.Sandbox.HandoffRecords do
   archived, however old: hiding it would hide a decision still yours.
   """
 
-  alias MWTClient.Sandbox.Handoff
+  alias MWTClient.Sandbox.{Handoff, SlotSummaryRecords}
   alias MWTClient.Search
   alias MWTClient.Storage
   alias MWTClient.Storage.Values
@@ -85,6 +85,25 @@ defmodule MWTClient.Sandbox.HandoffRecords do
   @spec put(String.t(), Handoff.t()) :: :ok
   def put(username, %Handoff{} = handoff) do
     Storage.transaction(username, :library, &write(&1, handoff, :replace))
+  end
+
+  @doc "Keeps an update, rejoining entries from the slot when its latest handoff reopens."
+  def update(username, before, after_update) do
+    if not Handoff.waiting?(before) and Handoff.waiting?(after_update) do
+      Storage.transaction(username, :library, fn repo ->
+        case latest(username, before.project, before.source.branch) do
+          %{id: id} when id == before.id ->
+            SlotSummaryRecords.rejoin(repo, before.id, before.summary_group, before.summary_task)
+
+          _ ->
+            :ok
+        end
+
+        write(repo, after_update, :replace)
+      end)
+    else
+      put(username, after_update)
+    end
   end
 
   @doc """

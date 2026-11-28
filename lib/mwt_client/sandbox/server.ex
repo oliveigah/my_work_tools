@@ -270,6 +270,7 @@ defmodule MWTClient.Sandbox.Server do
         reading: MWTClient.Sandbox.Reading.upgrade(saved[:reading]),
         values: saved[:values] || %{},
         settings: settings,
+        timeline_guided: MapSet.new(),
         created_spec: saved[:created_spec],
         created_ref: saved[:created_ref],
         vm_record: saved[:vm_record],
@@ -1409,6 +1410,7 @@ defmodule MWTClient.Sandbox.Server do
         state =
           state
           |> State.change(:settings, fn _ -> settings end)
+          |> retain_timeline_guidance()
           |> State.write_inbox()
           |> State.changed()
 
@@ -1422,10 +1424,25 @@ defmodule MWTClient.Sandbox.Server do
   defp answer({:timeline_enabled, thread}, _from, state),
     do: {:reply, Settings.timeline_enabled?(state.settings, thread), state}
 
+  defp answer({:timeline_guidance, thread}, _from, state) do
+    if Settings.timeline_enabled?(state.settings, thread) and
+         not MapSet.member?(state.timeline_guided, thread) do
+      guided = state.timeline_guided
+      guided = if MapSet.size(guided) >= 1_024, do: MapSet.new(), else: guided
+      {:reply, true, %{state | timeline_guided: MapSet.put(guided, thread)}}
+    else
+      {:reply, false, state}
+    end
+  end
+
   defp answer({:set_timeline_override, thread, mode}, _from, state) do
     case Settings.put_timeline_override(state.settings, thread, mode) do
       {:ok, settings} ->
-        {:reply, :ok, state |> State.change(:settings, fn _ -> settings end) |> State.changed()}
+        {:reply, :ok,
+         state
+         |> State.change(:settings, fn _ -> settings end)
+         |> retain_timeline_guidance()
+         |> State.changed()}
 
       {:error, _} = error ->
         {:reply, error, state}
@@ -1616,7 +1633,7 @@ defmodule MWTClient.Sandbox.Server do
 
       handoff ->
         updated = fun.(handoff)
-        :ok = HandoffRecords.put(state.username, updated)
+        :ok = HandoffRecords.update(state.username, handoff, updated)
 
         {:reply, {:ok, updated},
          state |> hold_waiting(updated) |> State.log(handoff_event(updated, summary))}
@@ -2428,6 +2445,11 @@ defmodule MWTClient.Sandbox.Server do
   end
 
   defp tip_lines(_none), do: []
+
+  defp retain_timeline_guidance(state) do
+    guided = MapSet.filter(state.timeline_guided, &Settings.timeline_enabled?(state.settings, &1))
+    %{state | timeline_guided: guided}
+  end
 
   # A handoff's event, signed with the agent and thread that made it.
   # The handoff numbered `id`: in memory while it waits for you, else as kept.

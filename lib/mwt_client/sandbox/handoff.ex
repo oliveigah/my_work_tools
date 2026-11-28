@@ -33,6 +33,7 @@ defmodule MWTClient.Sandbox.Handoff do
     :accepted,
     :base_commit,
     :landed,
+    :summary_task,
     body: "",
     status: :open,
     revision: 1,
@@ -96,6 +97,7 @@ defmodule MWTClient.Sandbox.Handoff do
           revision: pos_integer(),
           stats: map(),
           summary_group: non_neg_integer(),
+          summary_task: String.t() | nil,
           summary: [MWTClient.Sandbox.SlotSummaries.entry()],
           timeline: [event()]
         }

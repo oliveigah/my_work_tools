@@ -839,10 +839,12 @@ defmodule MWTClientWeb.SandboxLive.Settings do
       <.form
         for={@form}
         id="features-form"
+        phx-hook=".FeaturesForm"
         phx-change="change_features"
         phx-submit="apply_features"
         class="divide-y divide-line-soft"
       >
+        <input type="hidden" name="features[_base]" value={@form.params["_base"]} />
         <.feature_row
           id="settings-timeline-recording"
           title="Timeline recording"
@@ -893,6 +895,25 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         </div>
       </.form>
     </.card>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".FeaturesForm">
+      export default {
+        beforeUpdate() {
+          const field = document.activeElement
+          const key = field?.name?.match(/^features\[([^\]]+)\]$/)?.[1]
+          const base = JSON.parse(this.el.elements.namedItem("features[_base]").value)
+          this.cleanField = this.el.contains(field) && key && field.value === base[key]
+            ? {field, key, value: field.value}
+            : null
+        },
+        updated() {
+          // LiveView preserves a focused input's value while patching.
+          if (!this.cleanField) return
+          const {field, key, value} = this.cleanField
+          const base = JSON.parse(this.el.elements.namedItem("features[_base]").value)
+          if (field.value === value && base[key] !== value) field.value = base[key]
+        }
+      }
+    </script>
     """
   end
 

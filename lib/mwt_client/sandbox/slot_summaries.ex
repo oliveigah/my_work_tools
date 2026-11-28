@@ -46,11 +46,17 @@ defmodule MWTClient.Sandbox.SlotSummaries do
   """
 
   @snapshot ~S"""
-  git --git-dir="$1" config --local --null --get "$2"
+  folder=$1 branch=$2 id=$3 legacy=$4 generated=$5
+  git --git-dir="$folder" config --local --null --get "$id"
   status=$?
-  if [ "$status" -eq 1 ]; then printf '\000'
-  elif [ "$status" -ne 0 ]; then exit "$status"; fi
-  git --git-dir="$1" config --local --null --get-all "$3"
+  if [ "$status" -eq 1 ]; then
+    git --git-dir="$folder" show-ref --verify --quiet "refs/heads/$branch" || exit 1
+    git --git-dir="$folder" config --local "$id" "$generated" || exit 1
+    printf '%s\000' "$generated"
+  elif [ "$status" -ne 0 ]; then
+    exit "$status"
+  fi
+  git --git-dir="$folder" config --local --null --get-all "$legacy"
   status=$?
   test "$status" -eq 0 || test "$status" -eq 1
   """
@@ -101,13 +107,7 @@ defmodule MWTClient.Sandbox.SlotSummaries do
   end
 
   defp claim(username, project, guest, slot) do
-    # The first writes of a branch must agree on its ID. Git's config lock
-    # guards the file, and this lock guards the read and write as a pair.
-    lock = {__MODULE__, username, Project.id(project), slot.branch}
-
-    :global.trans({lock, self()}, fn ->
-      generated = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
-
+    with_task_lock(username, project, slot.branch, fn generated ->
       case guest.exec.([
              "sh",
              "-c",
@@ -128,6 +128,15 @@ defmodule MWTClient.Sandbox.SlotSummaries do
         {:error, _} ->
           {:error, "MWT couldn't save the summary. Check that you're still in your slot."}
       end
+    end)
+  end
+
+  # Appending and submitting both get or create the branch's ID.
+  defp with_task_lock(username, project, branch, fun) do
+    lock = {__MODULE__, username, Project.id(project), branch}
+
+    :global.trans({lock, self()}, fn ->
+      fun.(:crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower))
     end)
   end
 
@@ -223,20 +232,29 @@ defmodule MWTClient.Sandbox.SlotSummaries do
     previous = existing || HandoffRecords.latest(username, project.name, source.branch)
     group = group(previous)
 
-    with {:ok, output} <-
-           guest.exec.([
-             "sh",
-             "-c",
-             @snapshot,
-             "mwt-summary",
-             source.folder,
-             key(source.branch, "id"),
-             key(source.branch, group)
-           ]),
-         [id, values] <- :binary.split(output, <<0>>) do
-      live = SlotSummaryRecords.list(username, Project.id(project), token(id), group)
+    output =
+      with_task_lock(username, project, source.branch, fn generated ->
+        guest.exec.([
+          "sh",
+          "-c",
+          @snapshot,
+          "mwt-summary",
+          source.folder,
+          source.branch,
+          key(source.branch, "id"),
+          key(source.branch, group),
+          generated
+        ])
+      end)
+
+    with {:ok, text} <- output,
+         [id, values] <- :binary.split(text, <<0>>) do
+      task = token(id)
+      live = SlotSummaryRecords.list(username, Project.id(project), task, group)
       secrets = Server.call(username, :secrets)
-      {:ok, group, entries(live, String.split(values, <<0>>, trim: true), existing, secrets)}
+
+      {:ok, task, group,
+       entries(live, String.split(values, <<0>>, trim: true), existing, secrets)}
     else
       _ -> {:error, "MWT couldn't read the task's summary for this handoff."}
     end

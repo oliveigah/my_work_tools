@@ -31,6 +31,19 @@ defmodule MWTClient.Sandbox.SlotSummaryRecords do
     :ok
   end
 
+  @doc "Returns entries recorded while a handoff was ended to its reopened timeline."
+  def rejoin(repo, ended_group, waiting_group, task) do
+    repo.query!(
+      """
+      UPDATE slot_summary_entries SET handoff_group = ?
+      WHERE handoff_group = ? AND (? IS NULL OR task = ?)
+      """,
+      [waiting_group, ended_group, task, task]
+    )
+
+    :ok
+  end
+
   @doc "The entries for this task and handoff group, oldest first."
   def list(_username, _project, nil, _group), do: []
 

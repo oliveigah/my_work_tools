@@ -127,6 +127,47 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
              Projects.slots(username, "app")
   end
 
+  test "reopening and resuming a pruned handoff brings back its live entries",
+       %{username: username} = context do
+    {_project, tree} = project_with_worktree(context)
+    thread = "reopened-thread"
+    submit = ask(tree, %{"thread_id" => thread})
+
+    commit(tree, [{"a.txt", "updated\n"}], "First handoff")
+    assert {0, _} = Channel.answer("handoff", submit, username)
+    assert {:ok, %{summary: []}} = HandoffRecords.get(username, 1)
+
+    assert :ok = Sandbox.set_timeline_override(username, thread, "on")
+    assert :ok = append(username, tree, thread, "Recorded while waiting.")
+    assert {:ok, _} = Handoffs.close(username, 1)
+    assert {:ok, %{slots: [_, %{branch: nil}]}} = Projects.slots(username, "app")
+
+    assert {:ok, _, _, :resumed, _, _} =
+             Projects.take_slot(username, tree, :resume, "fix", thread: thread)
+
+    commit(tree, [{"a.txt", "follow-up\n"}], "Continue the closed handoff")
+    assert :ok = append(username, tree, thread, "Recorded while closed.")
+    assert {:ok, %{summary: []}} = Handoffs.reopen(username, 1)
+    assert :ok = append(username, tree, thread, "Recorded after reopening.")
+
+    expected = [
+      "Recorded while waiting.",
+      "Recorded while closed.",
+      "Recorded after reopening."
+    ]
+
+    assert {:ok, %{slots: [_, %{summary: entries}]}} = Projects.slots(username, "app")
+    assert lines(entries) == expected
+    assert {0, _} = Channel.answer("handoff", submit, username)
+    assert {:ok, %{summary: ^entries}} = HandoffRecords.get(username, 1)
+    assert {:ok, _} = Handoffs.close(username, 1)
+
+    assert {:ok, _, _, :resumed, _, _} =
+             Projects.take_slot(username, tree, :resume, "fix", thread: thread)
+
+    assert {:ok, %{slots: [_, %{summary: []}]}} = Projects.slots(username, "app")
+  end
+
   test "a structured timeline follows its branch to another slot",
        %{username: username, mirror: mirror} = context do
     {_project, first} = project_with_worktree(context)
@@ -193,6 +234,33 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
     assert :ok = append(username, cwd, thread, "Recorded with the default.")
     assert {:ok, %{slots: [_, %{summary: entries}]}} = Projects.slots(username, "app")
     assert lines(entries) == ["Recorded with the override.", "Recorded with the default."]
+  end
+
+  test "an ordinary CLI call tells an active thread when recording has been enabled",
+       %{username: username, base: base} = context do
+    thread = "already-working"
+    run = cli(context, base, [{"CODEX_THREAD_ID", thread}])
+
+    assert {output, 0} = run.(["host"])
+    refute output =~ "mwt help timeline"
+
+    assert :ok = Sandbox.set_timeline_override(username, thread, "on")
+    assert {output, 0} = run.(["host"])
+    assert output =~ "mwt help timeline"
+    assert {output, 0} = run.(["host"])
+    refute output =~ "mwt help timeline"
+
+    assert :ok = Sandbox.set_timeline_override(username, thread, "off")
+    assert {output, 0} = run.(["host"])
+    refute output =~ "mwt help timeline"
+
+    assert {:ok, _} = Sandbox.update_settings(username, %{"timeline_recording" => true})
+    assert {output, 0} = run.(["host"])
+    refute output =~ "mwt help timeline"
+
+    assert :ok = Sandbox.set_timeline_override(username, thread, "default")
+    assert {output, 0} = run.(["host"])
+    assert output =~ "mwt help timeline"
   end
 
   defp append(username, cwd, thread, text) do

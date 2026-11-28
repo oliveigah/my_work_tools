@@ -308,7 +308,7 @@ defmodule MWTClient.Sandbox.Channel do
           {status, unanswered(username)}
       end
 
-    :gen_tcp.send(client, encode(reply))
+    :gen_tcp.send(client, [timeline_notice(ask, username), encode(reply)])
     :gen_tcp.close(client)
   end
 
@@ -641,9 +641,28 @@ defmodule MWTClient.Sandbox.Channel do
       Enum.map_join(shown, ", ", &("host-origin/" <> &1)) <> more <> "."
   end
 
-  defp timeline_words(username, thread) do
+  @timeline_guidance "Timeline recording is on. Read mwt help timeline and record the user's prompt before acting."
+
+  # An optional line understood by the CLI and printed on stderr, even
+  # when the following response is a plan or the output of a command.
+  defp timeline_notice(%{"timeline_thread" => thread}, username)
+       when is_binary(thread) and byte_size(thread) in 1..256 do
+    if Server.call(username, {:timeline_guidance, thread}),
+      do: "timeline " <> @timeline_guidance <> "\n",
+      else: ""
+  catch
+    :exit, _reason -> ""
+  end
+
+  defp timeline_notice(_ask, _username), do: ""
+
+  defp timeline_words(_username, _thread, %{"timeline_thread" => thread})
+       when is_binary(thread) and byte_size(thread) in 1..256,
+       do: ""
+
+  defp timeline_words(username, thread, _ask) do
     if SlotSummaries.enabled?(username, thread) do
-      "\nTimeline recording is on. Read mwt help timeline and record the user's prompt before acting."
+      "\n" <> @timeline_guidance
     else
       ""
     end
@@ -977,7 +996,7 @@ defmodule MWTClient.Sandbox.Channel do
         recording_thread =
           if thread in [nil, ""], do: slot && SlotSummaries.thread(slot), else: thread
 
-        words = if slot, do: timeline_words(username, recording_thread), else: ""
+        words = if slot, do: timeline_words(username, recording_thread, ask), else: ""
         {0, project_words(project, where, look, thread, branches) <> words}
 
       {:error, reason} ->
@@ -1048,7 +1067,7 @@ defmodule MWTClient.Sandbox.Channel do
 
         {0,
          taken_words(slot, outcome, onto, where) <>
-           fresh <> timeline_words(username, ask["thread_id"] || slot.thread)}
+           fresh <> timeline_words(username, ask["thread_id"] || slot.thread, ask)}
 
       {:error, reason} ->
         {1, Projects.explain(reason)}
@@ -1067,7 +1086,7 @@ defmodule MWTClient.Sandbox.Channel do
 
   defp reply("review", ask, username) do
     case Reviews.start(username, ask) do
-      {:ok, words} -> {0, words <> timeline_words(username, ask["thread_id"])}
+      {:ok, words} -> {0, words <> timeline_words(username, ask["thread_id"], ask)}
       {:error, reason} -> {1, Reviews.explain(reason)}
     end
   end

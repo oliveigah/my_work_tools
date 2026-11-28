@@ -90,7 +90,7 @@ defmodule MWTClient.Sandbox.Handoffs do
          store = HandoffStore.path(dir, project.path),
          :ok <- HandoffStore.ensure(store, project.path),
          id = if(existing, do: existing.id, else: Server.call(username, :next_handoff_id)),
-         {:ok, summary_group, summary} <-
+         {:ok, summary_task, summary_group, summary} <-
            SlotSummaries.snapshot(username, project, guest, source, existing),
          :ok <- keep_previous(store, existing),
          {:ok, head} <-
@@ -108,6 +108,7 @@ defmodule MWTClient.Sandbox.Handoffs do
         handoff
         | base_commit: comparison_base(base),
           summary_group: summary_group,
+          summary_task: summary_task,
           summary: summary
       }
 
@@ -249,6 +250,7 @@ defmodule MWTClient.Sandbox.Handoffs do
     :updated_at,
     :revision,
     :summary_group,
+    :summary_task,
     :summary,
     :stats
   ]

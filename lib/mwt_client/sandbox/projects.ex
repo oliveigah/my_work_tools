@@ -631,6 +631,7 @@ defmodule MWTClient.Sandbox.Projects do
              latest: latest,
              restore: restored && restored.head,
              restore_base: restored && restore_base(restored),
+             summary_task: restored && restored.summary_task,
              thread: Keyword.get(opts, :thread)
            )
            |> with_zed(guest)

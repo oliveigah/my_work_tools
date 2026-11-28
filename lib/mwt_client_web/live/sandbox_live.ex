@@ -187,7 +187,6 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(layer_versions: [], layer_versions_open: false, layer_version: nil)
      |> assign(:image_pane, nil)
      |> assign_name_form()
-     |> assign_features_form()
      |> restore_place()}
   end
 
@@ -2414,14 +2413,11 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   def handle_event("change_features", %{"features" => params}, socket) do
-    {:noreply, assign_feature_draft(socket, params, %{})}
+    {:noreply, assign_feature_draft(socket, feature_changes(socket, params), %{})}
   end
 
   def handle_event("apply_features", %{"features" => params}, socket) do
-    attrs =
-      params
-      |> Map.take(Map.keys(socket.assigns.features_base))
-      |> Map.reject(fn {field, value} -> socket.assigns.features_base[field] == value end)
+    attrs = feature_changes(socket, params)
 
     result =
       cond do
@@ -2452,11 +2448,11 @@ defmodule MWTClientWeb.SandboxLive do
         {:noreply,
          socket
          |> refresh()
-         |> assign_features_form()
+         |> assign_feature_draft(%{}, %{})
          |> put_notice(:success, "Features applied", body: info)}
 
       {:error, errors} ->
-        {:noreply, assign_feature_draft(socket, params, errors)}
+        {:noreply, assign_feature_draft(socket, attrs, errors)}
     end
   end
 
@@ -3303,6 +3299,7 @@ defmodule MWTClientWeb.SandboxLive do
     socket
     |> assign(:now, DateTime.utc_now() |> DateTime.truncate(:second))
     |> assign(snapshot)
+    |> refresh_features_form()
     |> assign(:grant_map, grant_map)
     |> assign(:marks, RequestView.marks(snapshot.grants))
     |> follow_handoff()
@@ -3899,7 +3896,7 @@ defmodule MWTClientWeb.SandboxLive do
     %{host: host, suggested: Resources.suggested(host), most: Resources.most(host)}
   end
 
-  defp assign_features_form(socket) do
+  defp refresh_features_form(socket) do
     settings = socket.assigns.settings
 
     base = %{
@@ -3910,11 +3907,45 @@ defmodule MWTClientWeb.SandboxLive do
       "way_of_working" => settings.way_of_working
     }
 
-    socket |> assign(:features_base, base) |> assign_feature_draft(base, %{})
+    case socket.assigns[:features_base] do
+      ^base ->
+        socket
+
+      nil ->
+        socket |> assign(:features_base, base) |> assign_feature_draft(%{}, %{})
+
+      _previous ->
+        draft = feature_changes(socket, socket.assigns.features_form.params)
+
+        socket
+        |> assign(:features_base, base)
+        |> assign_feature_draft(draft, socket.assigns.features_errors)
+    end
+  end
+
+  # Compare with the baseline that traveled with the form. An event sent
+  # before a cross-window refresh may arrive after this socket has rebased.
+  defp feature_changes(socket, params) do
+    base = socket.assigns.features_base
+
+    displayed = params["_base"]
+
+    baseline =
+      with true <- is_binary(displayed),
+           {:ok, %{} = displayed} <- Jason.decode(displayed) do
+        Map.merge(base, displayed)
+      else
+        _ -> base
+      end
+
+    params
+    |> Map.take(Map.keys(base))
+    |> Map.reject(fn {field, value} -> baseline[field] == value end)
   end
 
   defp assign_feature_draft(socket, params, errors) do
-    params = Map.merge(socket.assigns.features_base, params)
+    base = socket.assigns.features_base
+    params = base |> Map.merge(params) |> Map.put("_base", Jason.encode!(base))
     assign(socket, features_form: to_form(params, as: :features), features_errors: errors)
   end
 
