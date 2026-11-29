@@ -438,7 +438,7 @@ the VM                           your machine                  a Git server
   it reuses the branch. Reopening the latest handoff rejoins entries
   recorded while it was ended. Resuming a pruned branch restores its task
   ID. Older single-line entries appear as agent updates.
-  Recording is a live Features preference, off by default, with overrides
+  Recording is a live Features preference, on by default, with overrides
   by agent thread ID. An active thread gets guidance on its next MWT CLI
   exchange after recording is enabled.
   Turning it off stops new entries and keeps existing timelines readable.

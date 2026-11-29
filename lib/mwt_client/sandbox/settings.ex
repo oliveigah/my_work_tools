@@ -39,7 +39,8 @@ defmodule MWTClient.Sandbox.Settings do
   in their instructions. On unless you turn it off; either way it reaches
   agents at the VM's next start, and turning it off removes nothing the
   VM noted.
-  `timeline_recording` is the live default for slot timelines.
+  `timeline_recording` is the live default for slot timelines: on unless
+  you turn it off.
   `timeline_overrides` keeps explicit choices by agent thread ID.
 
   `log_body_kib` is how much of each request's and answer's body the
@@ -73,7 +74,7 @@ defmodule MWTClient.Sandbox.Settings do
             log_body_kib: 64,
             nested_virt: false,
             optmem: true,
-            timeline_recording: false,
+            timeline_recording: true,
             timeline_overrides: %{},
             way_of_working: "",
             shares: [],
@@ -160,7 +161,7 @@ defmodule MWTClient.Sandbox.Settings do
   @doc "Whether the thread records its timeline, using the live default if it has no override."
   def timeline_enabled?(settings, thread) do
     case timeline_override(settings, thread) do
-      :default -> Map.get(settings, :timeline_recording, false)
+      :default -> Map.get(settings, :timeline_recording, true)
       enabled -> enabled
     end
   end

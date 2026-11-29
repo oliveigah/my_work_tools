@@ -617,20 +617,20 @@ defmodule MWTClientWeb.SandboxLive.Overview do
   attr :memory, :map, required: true
   attr :vm, :any, required: true
 
-  # The VM's OptMem and the round trip with yours: the same two buttons as
-  # in Settings, for the end of a session.
+  # The VM's OptMem and the round trip with yours, for the end of a
+  # session. Whether agents get a memory at all is Settings' Agent memory.
   defp memory_card(assigns) do
     ~H"""
     <.card id="overview-memory" title="Memory">
       <:help>
-        The VM keeps its own OptMem, on its own disk. Syncing shows what it noted: what you tick joins yours, then yours is copied in.
+        The VM has its own OptMem, at /root/.optmem, on a disk of its own, and recreating the VM keeps it. Syncing, while the VM runs, copies it to ~/mwt-vm/from-vm/optmem on this machine (while Workspace: write to your machine is on). With OptMem here, it also shows what the VM noted since the last sync: what you tick joins your memory, then yours is copied into the VM, replacing what it remembers there (moved aside in the VM, not deleted). The copy holds every memory you have, work ones included.
       </:help>
       <:actions>
         <.link
           patch={~p"/tools/sandbox/settings"}
           class="text-[11px] text-accent hover:underline"
         >
-          Settings
+          Agent memory in Settings
         </.link>
       </:actions>
       <%= if @memory.host? do %>
@@ -638,8 +638,8 @@ defmodule MWTClientWeb.SandboxLive.Overview do
           <%= if @memory.seeded_at do %>
             Last copied from yours ({@memory.seed_count} memories) on {Calendar.strftime(
               @memory.seeded_at,
-              "%b %-d"
-            )}.
+              "%b %-d, %H:%M"
+            )} UTC.
           <% else %>
             Its own, never copied from yours.
           <% end %>
@@ -649,7 +649,7 @@ defmodule MWTClientWeb.SandboxLive.Overview do
         </div>
       <% else %>
         <p id="overview-memory-state" class="text-xs leading-5 text-muted">
-          OptMem isn't installed on this machine: syncing copies the VM's memory to ~/mwt-vm/from-vm/optmem.
+          OptMem isn't installed on this machine. The VM keeps its own memory all the same: syncing copies it to ~/mwt-vm/from-vm/optmem, and nothing of yours goes in.
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
           <.memory_sync_button id="overview-memory-sync" vm={@vm} host={false} />

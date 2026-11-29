@@ -1,6 +1,7 @@
 defmodule MWTClientWeb.SandboxWayOfWorkingLiveTest do
   use MWTClientWeb.ConnCase, async: true
 
+  import MWTClientWeb.RuntimeSettingsHelpers
   import Phoenix.LiveViewTest
 
   alias MWTClient.Sandbox
@@ -36,17 +37,30 @@ defmodule MWTClientWeb.SandboxWayOfWorkingLiveTest do
     view |> element("#way-of-working-example") |> render_click()
     assert_push_event(view, "way_of_working_fill", %{text: ^example})
 
-    view
-    |> form("#features-form", features: %{way_of_working: "Keep answers short.\r\n"})
-    |> render_submit()
+    apply_runtime(view, features: %{way_of_working: "Keep answers short.\r\n"})
 
-    assert has_element?(view, "#notices", "Features applied")
+    assert has_element?(view, "#notices", "Settings applied")
     assert Sandbox.snapshot(username).settings.way_of_working == "Keep answers short."
     assert File.read!(block) == Instructions.block(way_of_working: "Keep answers short.")
 
-    view |> form("#features-form", features: %{way_of_working: ""}) |> render_submit()
+    # A browser sends line breaks as CRLF: the same text, nothing to apply.
+    apply_runtime(view, features: %{way_of_working: "Keep answers\r\nshort."})
 
-    assert has_element?(view, "#notices", "Features applied")
+    view
+    |> form("#runtime-form", features: %{way_of_working: "Keep answers\r\nshort."})
+    |> render_change()
+
+    assert has_element?(view, "#runtime-state", "Nothing to apply")
+
+    view
+    |> form("#runtime-form", features: %{way_of_working: "Keep answers\r\nshort."})
+    |> render_submit()
+
+    refute has_element?(view, "#runtime-review")
+
+    apply_runtime(view, features: %{way_of_working: ""})
+
+    assert has_element?(view, "#notices", "Settings applied")
     assert File.read!(block) == Instructions.block()
   end
 
@@ -57,8 +71,9 @@ defmodule MWTClientWeb.SandboxWayOfWorkingLiveTest do
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
     long = String.duplicate("a", 20_001)
 
-    view |> form("#features-form", features: %{way_of_working: long}) |> render_submit()
+    view |> form("#runtime-form", features: %{way_of_working: long}) |> render_submit()
 
+    refute has_element?(view, "#runtime-review")
     assert has_element?(view, "#way-of-working-error", "under 20,000 characters")
     assert render(element(view, "#way-of-working-text")) =~ long
     assert Sandbox.snapshot(username).settings.way_of_working == ""
@@ -77,31 +92,30 @@ defmodule MWTClientWeb.SandboxWayOfWorkingLiveTest do
     {:ok, second, _html} = live(conn, ~p"/tools/sandbox/settings")
 
     second
-    |> form("#features-form", features: %{way_of_working: "Draft from the second window."})
+    |> form("#runtime-form", features: %{way_of_working: "Draft from the second window."})
     |> render_change()
 
-    first
-    |> form("#features-form",
-      features: %{timeline_recording: "true", host_notes: "Shared notes."}
-    )
-    |> render_submit()
+    apply_runtime(first, features: %{timeline_recording: "false", host_notes: "Shared notes."})
 
     send(second.pid, :refresh)
-    assert has_element?(second, "#timeline-recording option[value=true][selected]")
+    assert has_element?(second, "#timeline-recording:not([checked])")
     assert has_element?(second, "#host-notes", "Shared notes.")
     assert has_element?(second, "#way-of-working-text", "Draft from the second window.")
 
     # Submit a payload the second window sent before it received the refresh.
-    render_submit(second, "apply_features", %{
+    render_submit(second, "review_runtime", %{
       "features" => %{
-        "_base" => Jason.encode!(%{"timeline_recording" => "false", "host_notes" => ""}),
-        "timeline_recording" => "false",
+        "_base" => Jason.encode!(%{"timeline_recording" => "true", "host_notes" => ""}),
+        "timeline_recording" => "true",
         "host_notes" => "",
         "way_of_working" => "Draft from the second window."
       }
     })
 
-    assert Sandbox.snapshot(username).settings.timeline_recording
+    refute has_element?(second, "#runtime-review-timeline_recording")
+    second |> element("#runtime-review-apply") |> render_click()
+
+    refute Sandbox.snapshot(username).settings.timeline_recording
     assert Sandbox.snapshot(username).settings.host_notes == "Shared notes."
     assert Sandbox.snapshot(username).settings.way_of_working == "Draft from the second window."
 

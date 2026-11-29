@@ -1,10 +1,12 @@
 defmodule MWTClientWeb.SandboxSettingsSizeTest do
   @moduledoc """
-  The size and timing form: what it suggests for this machine, the most it
-  takes, and that nothing is kept before Save.
+  The size and timing settings: what they suggest for this machine, the
+  most they take, and that nothing is kept before the Runtime tab's Apply,
+  which first lists each change by when it applies.
   """
   use MWTClientWeb.ConnCase, async: true
 
+  import MWTClientWeb.RuntimeSettingsHelpers
   import Phoenix.LiveViewTest
 
   alias MWTClient.Sandbox
@@ -54,7 +56,7 @@ defmodule MWTClientWeb.SandboxSettingsSizeTest do
     assert MWTClient.Sandbox.Gate.body_limit(username) == 0
   end
 
-  test "Use suggested fills the form, and only Save keeps it", %{
+  test "Use suggested fills the form, and only Apply keeps it", %{
     conn: conn,
     username: username,
     suggested: suggested
@@ -62,31 +64,67 @@ defmodule MWTClientWeb.SandboxSettingsSizeTest do
     {:ok, _} = Sandbox.update_settings(username, %{"cpus" => "1", "memory_gib" => "1"})
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
 
-    assert has_element?(view, "#vm-form-state", "Saved")
-    assert has_element?(view, "#vm-save[disabled]")
+    assert has_element?(view, "#runtime-state", "Nothing to apply")
+    assert has_element?(view, "#runtime-apply[disabled]")
 
     view |> element("#vm-use-suggested") |> render_click()
     assert has_element?(view, "#vm_cpus[value='#{suggested.cpus}']")
     assert has_element?(view, "#vm_memory_gib[value='#{suggested.memory_gib}']")
     assert has_element?(view, "#vm-on-suggestion")
-    assert has_element?(view, "#vm-form-state", "Unsaved changes")
+    assert has_element?(view, "#runtime-state", "To apply: CPUs, Memory")
     assert Sandbox.snapshot(username).settings.cpus == 1
 
-    view |> form("#vm-form") |> render_submit()
+    apply_runtime(view)
     settings = Sandbox.snapshot(username).settings
     assert {settings.cpus, settings.memory_gib} == {suggested.cpus, suggested.memory_gib}
-    assert has_element?(view, "#vm-form-state", "Saved")
+    assert has_element?(view, "#runtime-state", "Nothing to apply")
   end
 
-  test "Discard puts the saved values back", %{conn: conn, username: username} do
-    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
-    view |> form("#vm-form", vm: %{disk_gib: "99"}) |> render_change()
-    assert has_element?(view, "#vm-form-state", "Unsaved changes")
+  test "Apply lists each change by when it applies, and saves only once confirmed", %{
+    conn: conn,
+    username: username
+  } do
+    server = MWTClient.Vault.Store.whereis(Sandbox.Server, username)
+    :sys.replace_state(server, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
+    before = Sandbox.snapshot(username).settings
+    assert before.timeline_recording
 
-    view |> element("#vm-reset") |> render_click()
-    disk = Sandbox.snapshot(username).settings.disk_gib
-    assert has_element?(view, "#vm_disk_gib[value='#{disk}']")
-    assert has_element?(view, "#vm-form-state", "Saved")
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
+    assert has_element?(view, "#timeline-recording[checked]")
+
+    params = [
+      vm: %{disk_gib: "99", home_gib: "17", hold_seconds: "240"},
+      features: %{timeline_recording: "false"}
+    ]
+
+    view |> form("#runtime-form", params) |> render_submit()
+    assert has_element?(view, "#runtime-review-title", "Apply 4 changes")
+    assert has_element?(view, "#runtime-review-now", "At once")
+    assert has_element?(view, "#runtime-review-now #runtime-review-hold_seconds", "180 → 240 s")
+
+    assert has_element?(
+             view,
+             "#runtime-review-now #runtime-review-timeline_recording",
+             "On → Off"
+           )
+
+    assert has_element?(view, "#runtime-review-next_start", "After a restart")
+    assert has_element?(view, "#runtime-review-next_start #runtime-review-home_gib", "→ 17 GiB")
+    assert has_element?(view, "#runtime-review-recreate", "After a recreate")
+    assert has_element?(view, "#runtime-review-recreate #runtime-review-disk_gib", "→ 99 GiB")
+
+    # Cancel keeps the changes in the form, unsaved.
+    view |> element("#runtime-review-cancel") |> render_click()
+    refute has_element?(view, "#runtime-review")
+    assert has_element?(view, "#runtime-state", "To apply: Root disk, Home disk, Approval wait")
+    assert Sandbox.snapshot(username).settings == before
+
+    apply_runtime(view)
+    settings = Sandbox.snapshot(username).settings
+    assert {settings.disk_gib, settings.home_gib, settings.hold_seconds} == {99, 17, 240}
+    refute settings.timeline_recording
+    assert has_element?(view, "#notices", "Recreate the VM to apply Root disk and Home disk.")
+    assert has_element?(view, "#runtime-state", "Nothing to apply")
   end
 
   test "the meters follow what you type, and warn past the suggestion", %{
@@ -97,12 +135,12 @@ defmodule MWTClientWeb.SandboxSettingsSizeTest do
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
     host = Resources.host()
 
-    view |> form("#vm-form", vm: %{cpus: "1"}) |> render_change()
+    view |> form("#runtime-form", vm: %{cpus: "1"}) |> render_change()
     assert has_element?(view, "#vm-cpus-share-left", "#{host.cores - 1}")
     refute has_element?(view, "#vm-cpus-share-over")
 
     if most.cpus > suggested.cpus do
-      view |> form("#vm-form", vm: %{cpus: "#{most.cpus}"}) |> render_change()
+      view |> form("#runtime-form", vm: %{cpus: "#{most.cpus}"}) |> render_change()
       assert has_element?(view, "#vm-cpus-share-over")
     end
   end
@@ -116,8 +154,10 @@ defmodule MWTClientWeb.SandboxSettingsSizeTest do
     before = Sandbox.snapshot(username).settings
 
     view
-    |> form("#vm-form", vm: %{memory_gib: "#{most.memory_gib + 1}"})
+    |> form("#runtime-form", vm: %{memory_gib: "#{most.memory_gib + 1}"})
     |> render_submit()
+
+    refute has_element?(view, "#runtime-review")
 
     assert has_element?(
              view,

@@ -21,37 +21,33 @@ defmodule MWTClientWeb.SandboxNestedVirtLiveTest do
     :sys.replace_state(server, &%{&1 | vm: %{&1.vm | exists?: true}})
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
 
-    assert has_element?(view, "#nested-virt option[value=false][selected]")
-    assert has_element?(view, "#timeline-recording option[value=false][selected]")
+    assert has_element?(view, "#nested-virt:not([checked])")
     assert has_element?(view, "#nested-virt-host", "This machine allows it.")
-    refute has_element?(view, "#features-recreate-required")
+    assert has_element?(view, "#runtime-state", "Nothing to apply")
+    assert has_element?(view, "#runtime-apply[disabled]")
 
-    view |> form("#features-form", features: %{timeline_recording: "true"}) |> render_change()
-    refute has_element?(view, "#features-recreate-required")
-    refute Sandbox.snapshot(username).settings.timeline_recording
-
-    view
-    |> form("#features-form", features: %{nested_virt: "true", timeline_recording: "true"})
-    |> render_change()
-
-    assert has_element?(view, "#features-recreate-required", "requires recreation")
-    assert has_element?(view, "#features-apply[data-confirm*='escapes']")
+    view |> form("#runtime-form", features: %{nested_virt: "true"}) |> render_change()
+    assert has_element?(view, "#runtime-state", "To apply: VMs inside the VM")
+    refute has_element?(view, "#runtime-apply[disabled]")
     refute Sandbox.snapshot(username).settings.nested_virt
-    refute Sandbox.snapshot(username).settings.timeline_recording
 
-    view
-    |> form("#features-form", features: %{nested_virt: "true", timeline_recording: "true"})
-    |> render_submit()
+    # Apply first says it waits for a recreate, and what it exposes.
+    view |> form("#runtime-form", features: %{nested_virt: "true"}) |> render_submit()
+    assert has_element?(view, "#runtime-review-recreate", "After a recreate")
+    assert has_element?(view, "#runtime-review-nested_virt", "Off → On")
+    assert has_element?(view, "#runtime-review-nested-warning", "escapes")
+    refute Sandbox.snapshot(username).settings.nested_virt
 
-    assert has_element?(view, "#notices", "Recreate the VM")
-    assert has_element?(view, "#nested-virt option[value=true][selected]")
+    view |> element("#runtime-review-apply") |> render_click()
+    assert has_element?(view, "#notices", "Recreate the VM to apply VMs inside the VM.")
+    assert has_element?(view, "#nested-virt[checked]")
     assert Sandbox.snapshot(username).settings.nested_virt
-    assert Sandbox.snapshot(username).settings.timeline_recording
 
-    view |> form("#features-form", features: %{nested_virt: "false"}) |> render_change()
-    assert has_element?(view, "#features-recreate-required")
-    refute has_element?(view, "#features-apply[data-confirm]")
-    view |> form("#features-form", features: %{nested_virt: "false"}) |> render_submit()
+    # Turning it off warns of nothing.
+    view |> form("#runtime-form", features: %{nested_virt: "false"}) |> render_submit()
+    assert has_element?(view, "#runtime-review-nested_virt", "On → Off")
+    refute has_element?(view, "#runtime-review-nested-warning")
+    view |> element("#runtime-review-apply") |> render_click()
     refute Sandbox.snapshot(username).settings.nested_virt
   end
 
@@ -78,6 +74,6 @@ defmodule MWTClientWeb.SandboxNestedVirtLiveTest do
     # A VM that has it on can still turn it off.
     assert {:ok, _} = Sandbox.update_settings(username, %{"nested_virt" => "true"})
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
-    assert has_element?(view, "#nested-virt option[value=false]")
+    assert has_element?(view, "#nested-virt")
   end
 end

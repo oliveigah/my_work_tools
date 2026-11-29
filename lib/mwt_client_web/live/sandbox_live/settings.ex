@@ -51,7 +51,6 @@ defmodule MWTClientWeb.SandboxLive.Settings do
   attr :image, :map, required: true
   attr :builds, :list, required: true
   attr :created_ref, :string, default: nil
-  attr :memory, :map, required: true
   attr :name_form, :any, required: true
   attr :name_error, :string, default: nil
   attr :tools, :map, required: true
@@ -81,6 +80,10 @@ defmodule MWTClientWeb.SandboxLive.Settings do
   attr :host, :map, required: true
   attr :features_form, :any, required: true
   attr :features_errors, :map, default: %{}
+
+  attr :runtime_review, :boolean,
+    default: false,
+    doc: "whether Apply's list of changes, by when each applies, is open"
 
   def page(assigns) do
     assigns = assign(assigns, :tabs, @tabs)
@@ -158,8 +161,14 @@ defmodule MWTClientWeb.SandboxLive.Settings do
 
   ## Runtime
 
+  # The shared folders change as you add them; the rest is one form, which
+  # one Apply at its end sends, once you have seen when each change applies.
   defp runtime(assigns) do
-    assigns = assign(assigns, :pick_from, pick_from(assigns.settings.shares))
+    assigns =
+      assign(assigns,
+        pick_from: pick_from(assigns.settings.shares),
+        changes: runtime_changes(assigns.vm_form, assigns.features_form, assigns.settings)
+      )
 
     ~H"""
     <div class="space-y-5">
@@ -263,24 +272,61 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         </.form>
       </.card>
 
-      <.size_card
-        vm_form={@vm_form}
-        vm_errors={@vm_errors}
-        settings={@settings}
-        resources={@resources}
-      />
-
-      <.memory_card memory={@memory} vm={@vm} />
-
-      <.features
-        form={@features_form}
-        errors={@features_errors}
-        settings={@settings}
-        vm={@vm}
-        nested_host={@tools.nested_virt}
-        host={@host}
-      />
+      <.form
+        for={%{}}
+        id="runtime-form"
+        phx-hook=".RuntimeForm"
+        phx-change="runtime_changed"
+        phx-submit="review_runtime"
+        autocomplete="off"
+        class="space-y-5"
+      >
+        <input type="hidden" name="features[_base]" value={@features_form.params["_base"]} />
+        <.size_card
+          vm_form={@vm_form}
+          vm_errors={@vm_errors}
+          settings={@settings}
+          resources={@resources}
+        />
+        <.features
+          form={@features_form}
+          errors={@features_errors}
+          settings={@settings}
+          nested_host={@tools.nested_virt}
+          host={@host}
+        />
+        <.runtime_bar changes={@changes} />
+      </.form>
     </div>
+    <.runtime_review :if={@runtime_review} changes={@changes} vm={@vm} settings={@settings} />
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".RuntimeForm">
+      // A switch's value is whether it is checked; a text's, what it holds.
+      const valueOf = (field) => field.type === "checkbox" ? String(field.checked) : field.value
+
+      const setValue = (field, value) => {
+        if (field.type === "checkbox") field.checked = value === "true"
+        else field.value = value
+      }
+
+      // Another window applied a feature: a focused field you haven't
+      // changed takes the new value, which LiveView keeps from it.
+      export default {
+        beforeUpdate() {
+          const field = document.activeElement
+          const key = field?.name?.match(/^features\[([^\]]+)\]$/)?.[1]
+          const base = JSON.parse(this.el.elements.namedItem("features[_base]").value)
+          this.cleanField = this.el.contains(field) && key && valueOf(field) === base[key]
+            ? {field, key, value: valueOf(field)}
+            : null
+        },
+        updated() {
+          if (!this.cleanField) return
+          const {field, key, value} = this.cleanField
+          const base = JSON.parse(this.el.elements.namedItem("features[_base]").value)
+          if (valueOf(field) === value && base[key] !== value) setValue(field, base[key])
+        }
+      }
+    </script>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".PickFolders">
       export default {
         mounted() {
@@ -340,9 +386,9 @@ defmodule MWTClientWeb.SandboxLive.Settings do
   attr :settings, :any, required: true
   attr :resources, :map, required: true
 
-  # One form, in three parts. The CPUs and memory show what they take of
-  # this machine as you type (the form reports each change), against what
-  # MWT suggests; nothing is saved until Save.
+  # In three parts. The CPUs and memory show what they take of this machine
+  # as you type (the form reports each change), against what MWT suggests;
+  # nothing is saved until the Runtime tab's Apply.
   defp size_card(assigns) do
     %{host: host, suggested: suggested, most: most} = assigns.resources
     cpus = number(assigns.vm_form[:cpus].value)
@@ -355,8 +401,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         most: most,
         cpus: cpus,
         memory_gib: memory_gib,
-        on_suggestion?: cpus == suggested.cpus and memory_gib == suggested.memory_gib,
-        dirty?: dirty?(assigns.vm_form, assigns.settings)
+        on_suggestion?: cpus == suggested.cpus and memory_gib == suggested.memory_gib
       )
 
     ~H"""
@@ -364,13 +409,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
       <:help>
         What the VM is given, and how long it waits for you. Each "?" says what a setting is and when a change applies: when the VM is recreated, at its next start, or at once.
       </:help>
-      <.form
-        for={@vm_form}
-        id="vm-form"
-        phx-change="vm_changed"
-        phx-submit="save_settings"
-        autocomplete="off"
-      >
+      <div id="vm-settings">
         <div
           id="vm-suggestion"
           class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line-soft bg-accent-soft/15 px-4 py-2.5"
@@ -554,32 +593,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
             </:help>
           </.setting>
         </.section>
-
-        <div class="flex items-center gap-3 border-t border-line-soft bg-deep/30 px-4 py-2.5">
-          <p
-            id="vm-form-state"
-            class={[
-              "flex flex-1 items-center gap-1.5 text-[11px]",
-              if(@dirty?, do: "text-warn-strong", else: "text-faint")
-            ]}
-          >
-            <span class={["size-1.5 rounded-full", if(@dirty?, do: "bg-warn", else: "bg-faint/60")]}></span>
-            {if @dirty?, do: "Unsaved changes", else: "Saved"}
-          </p>
-          <button
-            :if={@dirty?}
-            type="button"
-            id="vm-reset"
-            phx-click="reset_vm_form"
-            class="cursor-pointer rounded-md px-2 py-1 text-[11px] text-muted transition-colors hover:bg-hover hover:text-ink"
-          >
-            Discard
-          </button>
-          <.button type="submit" id="vm-save" variant="primary" disabled={not @dirty?}>
-            Save
-          </.button>
-        </div>
-      </.form>
+      </div>
     </.card>
     """
   end
@@ -626,12 +640,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
             {render_slot(@help)}
             <span class="mt-1.5 block text-muted">{applies_text(@applies)}</span>
           </.help>
-          <span
-            class="rounded border border-line-soft px-1.5 py-px text-[9px] font-medium uppercase tracking-wide text-faint"
-            title={applies_text(@applies)}
-          >
-            {applies_label(@applies)}
-          </span>
+          <.applies_chip applies={@applies} />
         </div>
         <div class={[
           "flex items-center overflow-hidden rounded-md border bg-deep transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15",
@@ -788,11 +797,6 @@ defmodule MWTClientWeb.SandboxLive.Settings do
   defp applies_text(:next_start), do: "A change applies when the VM next starts."
   defp applies_text(:now), do: "A change applies to the next request."
 
-  # Whether the form holds other values than the saved settings.
-  defp dirty?(form, settings) do
-    Enum.any?(@vm_fields, &(to_string(form[&1].value) != to_string(Map.fetch!(settings, &1))))
-  end
-
   defp number(value) when is_integer(value), do: value
 
   defp number(value) when is_binary(value) do
@@ -821,100 +825,321 @@ defmodule MWTClientWeb.SandboxLive.Settings do
   attr :form, :any, required: true
   attr :errors, :map, required: true
   attr :settings, :any, required: true
-  attr :vm, :any, required: true
   attr :nested_host, :any, required: true
   attr :host, :map, required: true
 
+  # Two cards of the Runtime tab's form: the switches, then what you write
+  # for agents.
   defp features(assigns) do
-    nested = assigns.form[:nested_virt].value in [true, "true"]
+    ~H"""
+    <.card id="settings-features" title="Features" body_class="divide-y divide-line-soft">
+      <:help>
+        What the VM and its agents may do. Each says when a change applies; nothing changes until Apply.
+      </:help>
+      <.feature_row
+        id="settings-timeline-recording"
+        title="Timeline recording"
+        applies={:now}
+        error={@errors[:timeline_recording]}
+      >
+        <:help>
+          The default for agent threads: set a different choice for one thread in Projects.
+        </:help>
+        <:control>
+          <.form_switch
+            id="timeline-recording"
+            field={@form[:timeline_recording]}
+            labelledby="settings-timeline-recording-label"
+          />
+        </:control>
+        Agents keep a timeline of your prompts and their progress, shown in Projects.
+      </.feature_row>
+      <.optmem_feature form={@form} error={@errors[:optmem]} />
+      <.nested_virt_feature
+        form={@form}
+        settings={@settings}
+        host={@nested_host}
+        error={@errors[:nested_virt]}
+      />
+    </.card>
+
+    <.card id="settings-for-agents" title="For agents" body_class="divide-y divide-line-soft">
+      <:help>
+        What MWT gives agents beside its own instructions: how you like to work with them, and what to know about this machine before they ask to run a command on it.
+      </:help>
+      <.way_of_working_feature form={@form} error={@errors[:way_of_working]} />
+      <.host_feature host={@host} form={@form} errors={@errors} />
+    </.card>
+    """
+  end
+
+  attr :changes, :list, required: true
+
+  # The end of the Runtime tab: what waits for Apply, and Apply, which
+  # first shows when each change applies. It stays in view while a change
+  # waits.
+  defp runtime_bar(assigns) do
+    ~H"""
+    <div
+      id="runtime-bar"
+      class={[
+        "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-4 py-2.5 transition-colors",
+        if(@changes == [],
+          do: "border-line-soft bg-panel",
+          else:
+            "sticky bottom-3 z-10 border-warn/40 bg-panel/95 shadow-lg shadow-black/25 backdrop-blur"
+        )
+      ]}
+    >
+      <p
+        id="runtime-state"
+        class={[
+          "flex min-w-0 flex-1 items-center gap-1.5 text-[11px]",
+          if(@changes == [], do: "text-faint", else: "text-warn-strong")
+        ]}
+      >
+        <span class={[
+          "size-1.5 shrink-0 rounded-full",
+          if(@changes == [], do: "bg-faint/60", else: "bg-warn")
+        ]}></span>
+        <span :if={@changes == []}>Nothing to apply</span>
+        <span :if={@changes != []} class="min-w-0 truncate">
+          To apply: <span class="text-ink">{Enum.map_join(@changes, ", ", & &1.label)}</span>
+        </span>
+      </p>
+      <.button id="runtime-apply" type="submit" variant="primary" disabled={@changes == []}>
+        Apply…
+      </.button>
+    </div>
+    """
+  end
+
+  attr :changes, :list, required: true
+  attr :vm, :any, required: true
+  attr :settings, :any, required: true
+
+  # What Apply would change, by when each change reaches the VM: at once,
+  # at its next start, or when it is recreated; before there is a VM, both
+  # of those when it is created. Nothing is saved until you confirm.
+  defp runtime_review(assigns) do
+    by_group = Enum.group_by(assigns.changes, &review_group(&1.applies, assigns.vm))
+
+    groups =
+      for group <- [:now, :next_start, :recreate, :create],
+          Map.has_key?(by_group, group),
+          do: {group, Map.fetch!(by_group, group)}
 
     assigns =
       assign(assigns,
-        recreates?: assigns.vm.exists? and nested != assigns.settings.nested_virt,
-        enabling_nested?: nested and not assigns.settings.nested_virt
+        groups: groups,
+        enabling_nested?:
+          Enum.any?(assigns.changes, &(&1.field == :nested_virt)) and
+            not assigns.settings.nested_virt
       )
 
     ~H"""
-    <.card id="settings-features" title="Features" body_class="">
-      <.form
-        for={@form}
-        id="features-form"
-        phx-hook=".FeaturesForm"
-        phx-change="change_features"
-        phx-submit="apply_features"
-        class="divide-y divide-line-soft"
-      >
-        <input type="hidden" name="features[_base]" value={@form.params["_base"]} />
-        <.feature_row
-          id="settings-timeline-recording"
-          title="Timeline recording"
-          effect="Applies immediately"
-        >
-          <:controls>
-            <.input
-              id="timeline-recording"
-              field={@form[:timeline_recording]}
-              type="select"
-              aria-labelledby="settings-timeline-recording-label"
-              options={[{"Off", "false"}, {"On", "true"}]}
-              class={[input_classes(), "w-24"]}
-              errors={List.wrap(@errors[:timeline_recording])}
-            />
-          </:controls>
-          <p class="text-[11px] leading-4 text-muted">
-            Default for agent threads. Set a different choice for a thread in Projects.
+    <div
+      id="runtime-review"
+      class="fixed inset-0 z-50 flex items-center justify-center p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="runtime-review-title"
+      phx-window-keydown="cancel_runtime_review"
+      phx-key="Escape"
+    >
+      <div class="absolute inset-0 bg-black/50" phx-click="cancel_runtime_review"></div>
+      <div class="relative flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/30 dark:shadow-black/60">
+        <div class="border-b border-line-soft px-5 py-4">
+          <p id="runtime-review-title" class="text-[15px] font-semibold text-ink">
+            Apply {plural(length(@changes), "change", "changes")}
           </p>
-        </.feature_row>
-
-        <.nested_virt_feature
-          form={@form}
-          settings={@settings}
-          host={@nested_host}
-          error={@errors[:nested_virt]}
-        />
-        <.host_feature host={@host} form={@form} errors={@errors} />
-        <.way_of_working_feature form={@form} error={@errors[:way_of_working]} />
-        <.optmem_feature form={@form} error={@errors[:optmem]} />
-
-        <div class="flex flex-wrap items-center justify-end gap-3 px-4 py-3">
-          <p
-            :if={@recreates?}
-            id="features-recreate-required"
-            class="mr-auto flex items-center gap-1.5 text-[11px] text-warn-strong"
+          <p class="mt-1 text-xs leading-5 text-muted">
+            Apply saves them all now; each reaches the VM as its group says.
+          </p>
+        </div>
+        <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <section
+            :for={{applies, changes} <- @groups}
+            id={"runtime-review-#{applies}"}
+            class="space-y-1.5"
           >
-            <.icon name="hero-arrow-path-micro" class="size-3.5" />
-            Changing VMs inside the VM requires recreation.
-          </p>
+            <header class="flex items-start gap-2">
+              <span class={[
+                "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border",
+                review_tone(applies)
+              ]}>
+                <.icon name={review_icon(applies)} class="size-3" />
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-semibold text-ink">{review_title(applies, @vm)}</p>
+                <p class="text-[11px] leading-4 text-muted">{review_text(applies, @vm)}</p>
+              </div>
+            </header>
+            <ul class="ml-7 divide-y divide-line-soft/60 rounded-lg border border-line-soft bg-deep/30">
+              <li
+                :for={change <- changes}
+                id={"runtime-review-#{change.field}"}
+                class="flex items-baseline gap-3 px-3 py-1.5 text-[11px]"
+              >
+                <span class="min-w-0 flex-1 truncate text-ink">{change.label}</span>
+                <span class="shrink-0 tabular-nums text-muted">{change.text}</span>
+              </li>
+            </ul>
+            <p
+              :if={applies in [:recreate, :create] and @enabling_nested?}
+              id="runtime-review-nested-warning"
+              class="ml-7 flex items-start gap-1.5 rounded-lg border border-warn/30 bg-warn-soft/20 px-3 py-2 text-[11px] leading-4 text-ink"
+            >
+              <.icon
+                name="hero-exclamation-triangle-micro"
+                class="mt-px size-3.5 shrink-0 text-warn"
+              />
+              {nested_virt_warning()}
+            </p>
+          </section>
+        </div>
+        <div class="flex items-center justify-end gap-2 border-t border-line-soft bg-deep/30 px-5 py-3">
+          <.button type="button" id="runtime-review-cancel" phx-click="cancel_runtime_review">
+            Cancel
+          </.button>
           <.button
-            id="features-apply"
-            type="submit"
+            type="button"
+            id="runtime-review-apply"
             variant="primary"
-            data-confirm={if @enabling_nested?, do: nested_virt_warning()}
+            phx-click="apply_runtime"
+            phx-mounted={JS.focus()}
           >
             Apply
           </.button>
         </div>
-      </.form>
-    </.card>
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".FeaturesForm">
-      export default {
-        beforeUpdate() {
-          const field = document.activeElement
-          const key = field?.name?.match(/^features\[([^\]]+)\]$/)?.[1]
-          const base = JSON.parse(this.el.elements.namedItem("features[_base]").value)
-          this.cleanField = this.el.contains(field) && key && field.value === base[key]
-            ? {field, key, value: field.value}
-            : null
-        },
-        updated() {
-          // LiveView preserves a focused input's value while patching.
-          if (!this.cleanField) return
-          const {field, key, value} = this.cleanField
-          const base = JSON.parse(this.el.elements.namedItem("features[_base]").value)
-          if (field.value === value && base[key] !== value) field.value = base[key]
-        }
-      }
-    </script>
+      </div>
+    </div>
+    """
+  end
+
+  defp review_group(:now, _vm), do: :now
+  defp review_group(_applies, %{exists?: false}), do: :create
+  defp review_group(applies, _vm), do: applies
+
+  defp review_icon(:now), do: "hero-bolt-micro"
+  defp review_icon(:next_start), do: "hero-arrow-path-micro"
+  defp review_icon(_group), do: "hero-cube-transparent-micro"
+
+  defp review_tone(:now), do: "border-ok/40 bg-ok-soft/30 text-ok-strong"
+  defp review_tone(_group), do: "border-warn/40 bg-warn-soft/30 text-warn-strong"
+
+  defp review_title(:now, _vm), do: "At once"
+  defp review_title(:next_start, %{status: :running}), do: "After a restart"
+  defp review_title(:next_start, _vm), do: "At the VM's next start"
+  defp review_title(:recreate, _vm), do: "After a recreate"
+  defp review_title(:create, _vm), do: "When the VM is created"
+
+  defp review_text(:now, _vm), do: "Agents and requests get these from now on."
+
+  defp review_text(:next_start, %{status: :running}),
+    do: "The VM runs with the old ones until you stop and start it."
+
+  defp review_text(:next_start, _vm), do: "The VM is stopped: they apply when you start it."
+
+  defp review_text(:recreate, _vm),
+    do:
+      "Recreating starts a fresh root filesystem from the image; you choose what happens to its Home and Cache."
+
+  defp review_text(:create, _vm), do: "There is no VM yet: it starts with these."
+
+  # Every setting of the Runtime tab's form, in the order the page shows
+  # them: the form it is in, its name in a list, when a change applies, and
+  # how a change reads (a unit, a switch, or a text).
+  @runtime_settings [
+    {:vm, :cpus, "CPUs", :recreate, "CPUs"},
+    {:vm, :memory_gib, "Memory", :recreate, "GiB"},
+    {:vm, :disk_gib, "Root disk", :recreate, "GiB"},
+    {:vm, :home_gib, "Home disk", :next_start, "GiB"},
+    {:vm, :cache_gib, "Cache disk", :next_start, "GiB"},
+    {:vm, :work_gib, "Work disk", :next_start, "GiB"},
+    {:vm, :hold_seconds, "Approval wait", :now, "s"},
+    {:vm, :log_body_kib, "Log, of each body", :now, "KiB"},
+    {:features, :timeline_recording, "Timeline recording", :now, :switch},
+    {:features, :optmem, "Agent memory", :next_start, :switch},
+    {:features, :nested_virt, "VMs inside the VM", :recreate, :switch},
+    {:features, :way_of_working, "Your way of working", :next_start, :text},
+    {:features, :host_notes, "Your notes", :now, :text},
+    {:features, :confine_reads, "Folders confined commands may read", :now, :text}
+  ]
+
+  @doc """
+  What the Runtime tab's form holds other than what is applied, in the
+  order the page shows it: each change's field, its name, when it applies
+  (`:now`, `:next_start` or `:recreate`) and how it reads ("4 → 8 CPUs",
+  "Off → On", "Edited").
+
+  The size fields are compared with the settings, the features with the
+  values the form was drawn from. A browser sends a text's line breaks as
+  CRLF, which is no change.
+  """
+  @spec runtime_changes(Phoenix.HTML.Form.t(), Phoenix.HTML.Form.t(), struct()) :: [map()]
+  def runtime_changes(vm_form, features_form, settings) do
+    base =
+      case Jason.decode(features_form.params["_base"] || "") do
+        {:ok, %{} = base} -> base
+        _ -> %{}
+      end
+
+    for {form, field, label, applies, kind} <- @runtime_settings,
+        {from, to} <- [runtime_values(form, field, vm_form, features_form, settings, base)],
+        from != nil and lf(from) != lf(to),
+        do: %{field: field, label: label, applies: applies, text: change_text(from, to, kind)}
+  end
+
+  defp runtime_values(:vm, field, vm_form, _features_form, settings, _base),
+    do: {to_string(Map.fetch!(settings, field)), to_string(vm_form[field].value)}
+
+  defp runtime_values(:features, field, _vm_form, features_form, _settings, base) do
+    key = Atom.to_string(field)
+    {base[key], features_form.params[key]}
+  end
+
+  defp change_text(from, to, :switch), do: "#{on_off(from)} → #{on_off(to)}"
+
+  defp change_text(from, to, :text) do
+    cond do
+      String.trim(from) == "" -> "Written"
+      String.trim(to || "") == "" -> "Emptied"
+      true -> "Edited"
+    end
+  end
+
+  defp change_text(from, to, unit), do: "#{from} → #{to} #{unit}"
+
+  defp on_off("true"), do: "On"
+  defp on_off(_value), do: "Off"
+
+  defp lf(value) when is_binary(value), do: String.replace(value, "\r\n", "\n")
+  defp lf(value), do: value
+
+  attr :id, :string, required: true
+  attr :field, Phoenix.HTML.FormField, required: true
+  attr :labelledby, :string, required: true
+
+  # A switch in a form: a checkbox, so Apply sends it with the rest, drawn
+  # as `MWTClientWeb.UIComponents.switch/1` is.
+  defp form_switch(assigns) do
+    ~H"""
+    <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+      <input type="hidden" name={@field.name} value="false" />
+      <input
+        type="checkbox"
+        role="switch"
+        id={@id}
+        name={@field.name}
+        value="true"
+        checked={@field.value in [true, "true"]}
+        aria-labelledby={@labelledby}
+        class="peer sr-only"
+      />
+      <span class="h-5 w-9 rounded-full border border-line bg-deep transition-colors duration-200 hover:border-muted peer-checked:border-ok/60 peer-checked:bg-ok/80 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent"></span>
+      <span class="pointer-events-none absolute left-[3px] top-1/2 size-3.5 -translate-y-1/2 rounded-full bg-muted shadow-sm transition-transform duration-200 peer-checked:translate-x-4 peer-checked:bg-white"></span>
+    </label>
     """
   end
 
@@ -932,56 +1157,73 @@ defmodule MWTClientWeb.SandboxLive.Settings do
       )
 
     ~H"""
-    <.feature_row id="settings-optmem" title="Agent memory: OptMem" effect="From the VM's next start">
-      <:controls>
-        <.input
-          id="optmem"
-          field={@form[:optmem]}
-          type="select"
-          aria-labelledby="settings-optmem-label"
-          options={[{"Off", "false"}, {"On", "true"}]}
-          class={[input_classes(), "w-24"]}
-          errors={List.wrap(@error)}
-        />
-      </:controls>
-      <p id="settings-optmem-text" class="text-[11px] leading-4 text-muted">
-        Agents keep a memory with <code class="font-mono text-ink">~/.optmem/memo</code>, MWT's own copy of OptMem at <a
-          id="settings-optmem-commit"
-          href={@commit_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="font-mono text-accent hover:underline"
-        >{@commit}</a>, whatever this machine has. Off, the VM gets no memo and agents aren't told of it; what they noted stays.
-      </p>
+    <.feature_row id="settings-optmem" title="Agent memory" applies={:next_start} error={@error}>
+      <:tag>
+        <span class="font-mono text-[10px] font-normal text-faint">
+          OptMem
+          <a
+            id="settings-optmem-commit"
+            href={@commit_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-accent hover:underline"
+          >{@commit}</a>
+        </span>
+      </:tag>
+      <:help>
+        MWT's own copy of OptMem, at that commit, whatever this machine has. Off, the VM gets no memo and agents aren't told of it; what they noted stays.
+      </:help>
+      <:control>
+        <.form_switch id="optmem" field={@form[:optmem]} labelledby="settings-optmem-label" />
+      </:control>
+      <span id="settings-optmem-text">
+        Agents keep a memory across tasks with <code class="font-mono text-ink">~/.optmem/memo</code>.
+      </span>
     </.feature_row>
     """
   end
 
   attr :id, :string, required: true
   attr :title, :string, required: true
-  attr :effect, :string, required: true
+  attr :applies, :atom, required: true, values: [:recreate, :next_start, :now]
+  attr :error, :string, default: nil
+  slot :tag, doc: "beside the name, as a disk's path is in Size and timing"
   slot :help
-  slot :controls
+  slot :control, required: true
   slot :inner_block, required: true
 
+  # A feature on one row, as a setting is in Size and timing: its name, a
+  # "?", when a change applies, its switch, and a line on what it does.
   defp feature_row(assigns) do
     ~H"""
-    <section id={@id} class="space-y-2 px-4 py-3">
-      <header class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h3
-          id={"#{@id}-label"}
-          class="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium text-ink"
-        >
-          {@title}
+    <section id={@id} class="flex items-start gap-4 px-4 py-3">
+      <div class="min-w-0 flex-1">
+        <h3 class="flex flex-wrap items-center gap-1.5 text-xs font-medium text-ink">
+          <span id={"#{@id}-label"}>{@title}</span>
+          {render_slot(@tag)}
           <.help :if={@help != []} id={"#{@id}-help"} label={"About #{@title}"}>
             {render_slot(@help)}
           </.help>
+          <.applies_chip applies={@applies} />
         </h3>
-        <span class="text-[11px] text-muted">{@effect}</span>
-        {render_slot(@controls)}
-      </header>
-      {render_slot(@inner_block)}
+        <div class="mt-1 text-[11px] leading-4 text-muted">{render_slot(@inner_block)}</div>
+        <p :if={@error} id={"#{@id}-error"} class="mt-1 text-[11px] text-bad">{@error}</p>
+      </div>
+      <div class="pt-px">{render_slot(@control)}</div>
     </section>
+    """
+  end
+
+  attr :applies, :atom, required: true, values: [:recreate, :next_start, :now]
+
+  defp applies_chip(assigns) do
+    ~H"""
+    <span
+      class="rounded border border-line-soft px-1.5 py-px text-[9px] font-medium uppercase tracking-wide text-faint"
+      title={applies_text(@applies)}
+    >
+      {applies_label(@applies)}
+    </span>
     """
   end
 
@@ -992,31 +1234,41 @@ defmodule MWTClientWeb.SandboxLive.Settings do
 
   defp nested_virt_feature(assigns) do
     ~H"""
-    <.feature_row id="settings-nested-virt" title="VMs inside the VM" effect="On VM creation">
+    <.feature_row
+      id="settings-nested-virt"
+      title="VMs inside the VM"
+      applies={:recreate}
+      error={@error}
+    >
       <:help>
-        This lets the VM run VMs of its own, such as QEMU, an Android emulator, or MWT's own VM tests. It exposes the host virtualization interface to processes inside the VM. The change applies when the VM is recreated.
+        It exposes the host virtualization interface to processes inside the VM. The change applies when the VM is recreated.
       </:help>
-      <:controls>
-        <.input
+      <:control>
+        <.form_switch
           :if={@settings.nested_virt or @host == :allowed}
           id="nested-virt"
           field={@form[:nested_virt]}
-          type="select"
-          aria-labelledby="settings-nested-virt-label"
-          options={[{"Off", "false"}, {"On", "true"}]}
-          class={[input_classes(), "w-24"]}
-          errors={List.wrap(@error)}
+          labelledby="settings-nested-virt-label"
         />
-      </:controls>
-      <p id="nested-virt-host" class="text-[11px] leading-4 text-muted">
+      </:control>
+      The VM runs VMs of its own: QEMU, an Android emulator, MWT's own VM tests.
+      <span :if={@host == :allowed} id="nested-virt-host" class="text-ok-strong">
         {nested_virt_text(@host)}
-        <code :if={match?({:off, _}, @host)} id="nested-virt-enable" class="font-mono text-ink">
+      </span>
+      <span
+        :if={@host != :allowed}
+        id="nested-virt-host"
+        class="mt-2 block rounded-lg border border-warn/30 bg-warn-soft/20 px-3 py-2 text-ink"
+      >
+        {nested_virt_text(@host)}
+        <code
+          :if={match?({:off, _}, @host)}
+          id="nested-virt-enable"
+          class="mt-1.5 block select-all font-mono"
+        >
           {NestedVirt.enable_line(elem(@host, 1))}
         </code>
-      </p>
-      <p :if={@error && !@settings.nested_virt && @host != :allowed} class="text-xs text-bad">
-        {@error}
-      </p>
+      </span>
     </.feature_row>
     """
   end
@@ -1035,135 +1287,103 @@ defmodule MWTClientWeb.SandboxLive.Settings do
 
   defp nested_virt_warning do
     "Every process in the VM will reach more of this machine's kernel: the code that " <>
-      "emulates the CPU's virtualization, where several escapes from VMs were found. " <>
-      "It applies when you recreate the VM. Turn it on?"
-  end
-
-  ## The VM's memory
-
-  attr :memory, :map, required: true
-  attr :vm, :any, required: true
-
-  defp memory_card(assigns) do
-    ~H"""
-    <.card id="settings-vm-memory" title="The VM's memory">
-      <:help>
-        The VM has its own OptMem, at /root/.optmem, on a disk of its own, and recreating the VM keeps it. Syncing, while the VM runs, copies it to ~/mwt-vm/from-vm/optmem on this machine (while Workspace: write to your machine is on). With OptMem here, it also shows what the VM noted since the last sync: what you tick joins your memory, then yours is copied into the VM, replacing what it remembers there (moved aside in the VM, not deleted). The copy holds every memory you have, work ones included.
-      </:help>
-      <%= if @memory.host? do %>
-        <p id="vm-memory-state" class="text-xs leading-5 text-muted">
-          <%= if @memory.seeded_at do %>
-            Last copied from yours ({@memory.seed_count} memories) on {Calendar.strftime(
-              @memory.seeded_at,
-              "%b %-d, %H:%M"
-            )} UTC.
-          <% else %>
-            Its own, never copied from yours.
-          <% end %>
-        </p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <.memory_sync_button id="vm-memory-sync" vm={@vm} host={true} />
-        </div>
-      <% else %>
-        <p id="vm-memory-state" class="text-xs leading-5 text-muted">
-          OptMem isn't installed on this machine (~/.optmem/memo). The VM keeps its own memory all the same, with MWT's copy of OptMem: syncing copies it to ~/mwt-vm/from-vm/optmem, and nothing of yours goes in.
-        </p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <.memory_sync_button id="vm-memory-sync" vm={@vm} host={false} />
-        </div>
-      <% end %>
-    </.card>
-    """
+      "emulates the CPU's virtualization, where several escapes from VMs were found."
   end
 
   attr :host, :map, required: true
   attr :form, :any, required: true
   attr :errors, :map, required: true
 
+  # This machine as agents see it: your notes and the folders a confined
+  # command reads, side by side, under what MWT found here itself.
   defp host_feature(assigns) do
     ~H"""
-    <.feature_row id="settings-host" title="This machine, for agents" effect="Applies immediately">
-      <div class="space-y-2">
-        <label for="host-notes" class="flex items-center gap-1.5 text-xs font-medium text-ink">
-          Your notes
-          <.help id="host-notes-help" label="About your notes">
-            Anything an agent should know before it asks to run a command here: how the VPN comes up, which Kubernetes contexts exist, what not to touch. Up to 4,000 characters; agents read them at once.
-          </.help>
-        </label>
-        <.input
-          field={@form[:host_notes]}
-          id="host-notes"
-          type="textarea"
-          rows="3"
-          placeholder="e.g. The work VPN comes up with openvpn3 session-start --config work. Kubernetes contexts: staging, prod."
-          class={[
-            input_classes(),
-            "leading-5",
-            if(@errors[:host_notes] || @errors[:confine_reads], do: "border-bad/70")
-          ]}
-        />
-        <p
-          :if={@errors[:host_notes] || @errors[:confine_reads]}
-          id="host-notes-error"
-          class="text-[11px] text-bad"
-        >
-          {@errors[:host_notes] || @errors[:confine_reads]}
-        </p>
-        <label for="host-reads" class="flex items-center gap-1.5 pt-1 text-xs font-medium text-ink">
-          Folders confined commands may read
-          <.help id="host-reads-help" label="About these folders">
-            A confined action runs in a bubble with an empty home: these folders of yours are the only ones it sees, read-only, each with what it links to. Where your tools live. One a line; leave it empty for those your login shell's PATH runs tools from.
-          </.help>
-        </label>
-        <.input
-          field={@form[:confine_reads]}
-          id="host-reads"
-          type="textarea"
-          rows="2"
-          placeholder="From your PATH: ~/.local/bin, ~/.local/share/mise/shims, …"
-          class={[input_classes(), "font-mono text-xs leading-5"]}
-        />
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <p
-            id="host-tools"
-            class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 text-[11px] text-muted"
+    <section id="settings-host" class="space-y-3 px-4 py-3">
+      <.text_header id="settings-host" title="This machine" applies={:now}>
+        <:help>
+          What an agent reads before it asks to run a command here: your notes, this machine's system and the tools found on it.
+        </:help>
+        <:action>
+          <button
+            type="button"
+            id="host-probe"
+            phx-click="probe_host"
+            disabled={@host.probing?}
+            class="cursor-pointer text-[11px] text-accent hover:underline disabled:cursor-default disabled:opacity-50"
           >
-            <span>
-              Agents also read {@host.facts.os}, {@host.facts.arch}, {@host.facts.shell}, and
-              <%= cond do %>
-                <% @host.probing? -> %>
-                  the tools found (looking…).
-                <% is_nil(@host.tools) -> %>
-                  the tools found (not checked yet).
-                <% true -> %>
-                  {length(@host.tools)} tools found.
-              <% end %>
-            </span>
-            <button
-              type="button"
-              id="host-probe"
-              phx-click="probe_host"
-              disabled={@host.probing?}
-              class="cursor-pointer text-accent hover:underline disabled:cursor-default disabled:opacity-50"
-            >
-              Look for tools again
-            </button>
-          </p>
+            Look for tools again
+          </button>
+        </:action>
+      </.text_header>
+      <p id="host-tools" class="text-[11px] leading-4 text-muted">
+        Agents also read {@host.facts.os}, {@host.facts.arch}, {@host.facts.shell}, and
+        <%= cond do %>
+          <% @host.probing? -> %>
+            the tools found (looking…).
+          <% is_nil(@host.tools) -> %>
+            the tools found (not checked yet).
+          <% true -> %>
+            {length(@host.tools)} tools found.
+        <% end %>
+      </p>
+      <div class="grid gap-3 lg:grid-cols-2">
+        <div class="space-y-1.5">
+          <label for="host-notes" class="flex items-center gap-1.5 text-[11px] font-medium text-ink">
+            Your notes
+            <.help id="host-notes-help" label="About your notes">
+              Anything an agent should know before it asks to run a command here: how the VPN comes up, which Kubernetes contexts exist, what not to touch. Up to 4,000 characters; agents read them at once.
+            </.help>
+          </label>
+          <.input
+            field={@form[:host_notes]}
+            id="host-notes"
+            type="textarea"
+            rows="4"
+            placeholder="e.g. The work VPN comes up with openvpn3 session-start --config work. Kubernetes contexts: staging, prod."
+            class={[
+              input_classes(),
+              "leading-5",
+              if(@errors[:host_notes] || @errors[:confine_reads], do: "border-bad/70")
+            ]}
+          />
         </div>
-        <details id="host-preview" class="group/preview">
-          <summary class="flex cursor-pointer list-none items-center gap-1 text-[11px] text-accent hover:underline [&::-webkit-details-marker]:hidden">
-            <.icon
-              name="hero-chevron-right-micro"
-              class="size-3 transition-transform group-open/preview:rotate-90"
-            /> What agents read
-          </summary>
-          <pre
-            id="host-text"
-            class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg border border-line-soft bg-deep/50 p-2.5 font-mono text-[10px] leading-4 text-ink"
-          >{@host.text}</pre>
-        </details>
+        <div class="space-y-1.5">
+          <label for="host-reads" class="flex items-center gap-1.5 text-[11px] font-medium text-ink">
+            Folders confined commands may read
+            <.help id="host-reads-help" label="About these folders">
+              A confined action runs in a bubble with an empty home: these folders of yours are the only ones it sees, read-only, each with what it links to. Where your tools live. One a line; leave it empty for those your login shell's PATH runs tools from.
+            </.help>
+          </label>
+          <.input
+            field={@form[:confine_reads]}
+            id="host-reads"
+            type="textarea"
+            rows="4"
+            placeholder="From your PATH: ~/.local/bin, ~/.local/share/mise/shims, …"
+            class={[input_classes(), "font-mono text-xs leading-5"]}
+          />
+        </div>
       </div>
-    </.feature_row>
+      <p
+        :if={@errors[:host_notes] || @errors[:confine_reads]}
+        id="host-notes-error"
+        class="text-[11px] text-bad"
+      >
+        {@errors[:host_notes] || @errors[:confine_reads]}
+      </p>
+      <details id="host-preview" class="group/preview">
+        <summary class="flex cursor-pointer list-none items-center gap-1 text-[11px] text-accent hover:underline [&::-webkit-details-marker]:hidden">
+          <.icon
+            name="hero-chevron-right-micro"
+            class="size-3 transition-transform group-open/preview:rotate-90"
+          /> What agents read
+        </summary>
+        <pre
+          id="host-text"
+          class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg border border-line-soft bg-deep/50 p-2.5 font-mono text-[10px] leading-4 text-ink"
+        >{@host.text}</pre>
+      </details>
+    </section>
     """
   end
 
@@ -1172,22 +1392,12 @@ defmodule MWTClientWeb.SandboxLive.Settings do
 
   defp way_of_working_feature(assigns) do
     ~H"""
-    <.feature_row id="settings-way-of-working" title="Your way of working" effect="Next VM start">
-      <div class="space-y-2">
-        <.input
-          field={@form[:way_of_working]}
-          id="way-of-working-text"
-          type="textarea"
-          phx-hook=".WayOfWorkingText"
-          rows="12"
-          aria-labelledby="settings-way-of-working-label"
-          placeholder="Empty, agents read only MWT's instructions. Write how you like to work with them, or start from MWT's example."
-          class={[input_classes(), "font-mono text-xs leading-5", @error && "border-bad/70"]}
-        />
-        <p :if={@error} id="way-of-working-error" class="text-[11px] text-bad">
-          {@error}
-        </p>
-        <div class="flex flex-wrap items-center justify-end gap-3">
+    <section id="settings-way-of-working" class="space-y-2 px-4 py-3">
+      <.text_header id="settings-way-of-working" title="Your way of working" applies={:next_start}>
+        <:help>
+          How you like to work with agents, in your words. Every agent in the VM reads it beside MWT's instructions. Empty, they read only MWT's.
+        </:help>
+        <:action>
           <button
             type="button"
             id="way-of-working-example"
@@ -1197,9 +1407,22 @@ defmodule MWTClientWeb.SandboxLive.Settings do
           >
             Start from MWT's example
           </button>
-        </div>
-      </div>
-    </.feature_row>
+        </:action>
+      </.text_header>
+      <.input
+        field={@form[:way_of_working]}
+        id="way-of-working-text"
+        type="textarea"
+        phx-hook=".WayOfWorkingText"
+        rows="10"
+        aria-labelledby="settings-way-of-working-label"
+        placeholder="Empty, agents read only MWT's instructions. Write how you like to work with them, or start from MWT's example."
+        class={[input_classes(), "font-mono text-xs leading-5", @error && "border-bad/70"]}
+      />
+      <p :if={@error} id="way-of-working-error" class="text-[11px] text-bad">
+        {@error}
+      </p>
+    </section>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".WayOfWorkingText">
       // A focused field keeps its browser value during ordinary patches.
       export default {
@@ -1211,6 +1434,29 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         }
       }
     </script>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :applies, :atom, required: true, values: [:recreate, :next_start, :now]
+  slot :help
+  slot :action
+
+  # The head of a text agents read: its name, a "?", when a change applies,
+  # and what helps fill it, on the right.
+  defp text_header(assigns) do
+    ~H"""
+    <header class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <h3 class="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium text-ink">
+        <span id={"#{@id}-label"}>{@title}</span>
+        <.help :if={@help != []} id={"#{@id}-help"} label={"About #{@title}"}>
+          {render_slot(@help)}
+        </.help>
+        <.applies_chip applies={@applies} />
+      </h3>
+      {render_slot(@action)}
+    </header>
     """
   end
 

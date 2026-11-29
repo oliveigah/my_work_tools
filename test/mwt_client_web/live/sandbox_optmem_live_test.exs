@@ -1,6 +1,7 @@
 defmodule MWTClientWeb.SandboxOptMemLiveTest do
   use MWTClientWeb.ConnCase, async: true
 
+  import MWTClientWeb.RuntimeSettingsHelpers
   import Phoenix.LiveViewTest
 
   alias MWTClient.Sandbox
@@ -18,8 +19,8 @@ defmodule MWTClientWeb.SandboxOptMemLiveTest do
     inbox = Sandbox.snapshot(username).inbox
     revision = Memory.pin()["REVISION"]
 
-    assert has_element?(view, "#settings-optmem", "Agent memory: OptMem")
-    assert has_element?(view, "#optmem option[value=true][selected]")
+    assert has_element?(view, "#settings-optmem", "Agent memory")
+    assert has_element?(view, "#optmem[checked]")
     assert has_element?(view, "#settings-optmem-commit", String.slice(revision, 0, 7))
 
     assert has_element?(
@@ -29,14 +30,17 @@ defmodule MWTClientWeb.SandboxOptMemLiveTest do
 
     assert File.read!(Path.join(inbox, "bin/memo")) == File.read!(Memory.vm_memo())
 
-    view |> form("#features-form", features: %{optmem: "false"}) |> render_submit()
+    view |> form("#runtime-form", features: %{optmem: "false"}) |> render_submit()
+    assert has_element?(view, "#runtime-review-create", "When the VM is created")
+    assert has_element?(view, "#runtime-review-optmem", "On → Off")
+    view |> element("#runtime-review-apply") |> render_click()
 
-    assert has_element?(view, "#notices", "Agent memory reaches agents at the VM's next start.")
+    assert has_element?(view, "#notices", "Settings applied")
     refute Sandbox.snapshot(username).settings.optmem
     refute File.exists?(Path.join(inbox, "bin/memo"))
     refute File.read!(Path.join(inbox, "agents-block.md")) =~ "OptMem"
 
-    view |> form("#features-form", features: %{optmem: "true"}) |> render_submit()
+    apply_runtime(view, features: %{optmem: "true"})
     assert Sandbox.snapshot(username).settings.optmem
     assert File.read!(Path.join(inbox, "bin/memo")) == File.read!(Memory.vm_memo())
     assert File.read!(Path.join(inbox, "agents-block.md")) =~ "## Memory"

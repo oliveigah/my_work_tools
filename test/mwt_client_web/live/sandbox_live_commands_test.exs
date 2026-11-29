@@ -2,6 +2,7 @@ defmodule MWTClientWeb.SandboxLiveCommandsTest do
   @moduledoc "Host commands on the sandbox's pages: their cards, running, output, settings."
   use MWTClientWeb.ConnCase, async: true
 
+  import MWTClientWeb.RuntimeSettingsHelpers
   import Phoenix.LiveViewTest
 
   alias MWTClient.Sandbox
@@ -154,24 +155,23 @@ defmodule MWTClientWeb.SandboxLiveCommandsTest do
     assert has_element?(view, "#host-tools", "not checked yet")
     assert has_element?(view, "#host-text", "# The user's machine")
 
-    view
-    |> form("#features-form", features: %{host_notes: "Kubernetes contexts: staging, prod"})
-    |> render_submit()
+    apply_runtime(view, features: %{host_notes: "Kubernetes contexts: staging, prod"})
 
     assert has_element?(view, "#host-text", "Kubernetes contexts: staging, prod")
     assert Sandbox.snapshot(username).settings.host_notes == "Kubernetes contexts: staging, prod"
 
     view
-    |> form("#features-form",
+    |> form("#runtime-form",
       features: %{
         host_notes: String.duplicate("x", 4_001),
-        timeline_recording: "true"
+        timeline_recording: "false"
       }
     )
     |> render_submit()
 
+    refute has_element?(view, "#runtime-review")
     assert has_element?(view, "#host-notes-error", "4,000")
-    refute Sandbox.snapshot(username).settings.timeline_recording
+    assert Sandbox.snapshot(username).settings.timeline_recording
   end
 
   test "a command an agent wrote is saved from its card, which still waits", %{

@@ -1058,7 +1058,8 @@ defmodule MWTClientWeb.SandboxLiveTest do
     view |> form("#share-form", share: %{path: "~"}) |> render_submit()
     assert has_element?(view, "#share-error", "Your home folder holds your credentials")
 
-    view |> form("#vm-form", vm: %{cpus: "0"}) |> render_submit()
+    view |> form("#runtime-form", vm: %{cpus: "0"}) |> render_submit()
+    refute has_element?(view, "#runtime-review")
     most = MWTClient.Sandbox.Resources.most(MWTClient.Sandbox.Resources.host())
     assert has_element?(view, "#vm_cpus-error", "Enter a whole number from 1 to #{most.cpus}.")
 
@@ -1987,13 +1988,15 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(view, "#settings-tab-runtime[aria-current=page]")
 
     for card <-
-          ~w(settings-shares settings-vm settings-vm-memory settings-features settings-nested-virt settings-host settings-way-of-working),
+          ~w(settings-shares settings-vm settings-features settings-nested-virt settings-optmem settings-for-agents settings-host settings-way-of-working),
         do: assert(has_element?(view, "##{card}"))
 
     # What only informed is gone: the network's rules, and what the VM keeps.
     refute has_element?(view, "#settings-network")
     refute has_element?(view, "#settings-folders")
     refute has_element?(view, "#settings-image")
+    # The VM's memory syncs from the overview.
+    refute has_element?(view, "#settings-vm-memory")
 
     view |> element("#settings-tab-build") |> render_click()
     assert_patch(view, ~p"/tools/sandbox/settings?tab=build")
@@ -2011,12 +2014,7 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(view, "#settings-tab-runtime[aria-current=page]")
   end
 
-  test "settings show the image's name, its builds and the VM's memory", %{
-    conn: conn
-  } do
-    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings")
-    assert has_element?(view, "#settings-vm-memory")
-
+  test "settings show the image's name and its builds", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/settings?tab=build")
 
     assert has_element?(view, "#image-name[value='mwt_agent_sdb_image']")
@@ -2137,21 +2135,16 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(view, "#create-confirm", "Recreate")
   end
 
-  test "the VM's memory syncs while it runs, from settings and the overview", %{
+  test "the VM's memory syncs from the overview while it runs", %{
     conn: conn,
     username: username
   } do
-    pages = [
-      {~p"/tools/sandbox/settings", "#vm-memory-sync"},
-      {~p"/tools/sandbox", "#overview-memory-sync"}
-    ]
+    button = "#overview-memory-sync"
 
     # Stopped: its memory is on its disk, out of reach.
-    for {path, button} <- pages do
-      {:ok, view, _html} = live(conn, path)
-      assert has_element?(view, "#overview-memory, #settings-vm-memory")
-      if has_element?(view, button), do: assert(has_element?(view, button <> "[disabled]"))
-    end
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox")
+    assert has_element?(view, "#overview-memory")
+    if has_element?(view, button), do: assert(has_element?(view, button <> "[disabled]"))
 
     # Running, it is read through msb: this test has none, so it says so.
     # With no OptMem on this machine there is nothing to review: the sync
@@ -2160,25 +2153,23 @@ defmodule MWTClientWeb.SandboxLiveTest do
     :sys.replace_state(pid, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
     host? = Sandbox.snapshot(username).memory.host?
 
-    for {path, button} <- pages do
-      {:ok, view, _html} = live(conn, path)
-      refute has_element?(view, button <> "[disabled]")
-      label = if host?, do: "Sync with mine", else: "Sync to this machine"
-      assert has_element?(view, button, label)
-      view |> element(button) |> render_click()
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox")
+    refute has_element?(view, button <> "[disabled]")
+    label = if host?, do: "Sync with mine", else: "Sync to this machine"
+    assert has_element?(view, button, label)
+    view |> element(button) |> render_click()
 
-      if host? do
-        assert has_element?(view, "#notices", "The VM's memory couldn't be read")
-      else
-        assert has_element?(view, "#notices", "Syncing the VM's memory")
+    if host? do
+      assert has_element?(view, "#notices", "The VM's memory couldn't be read")
+    else
+      assert has_element?(view, "#notices", "Syncing the VM's memory")
 
-        Enum.find_value(1..300, fn _ ->
-          Sandbox.snapshot(username).vm.busy == nil || (Process.sleep(10) && nil)
-        end)
-      end
-
-      refute has_element?(view, "#memory-review")
+      Enum.find_value(1..300, fn _ ->
+        Sandbox.snapshot(username).vm.busy == nil || (Process.sleep(10) && nil)
+      end)
     end
+
+    refute has_element?(view, "#memory-review")
   end
 
   test "the sync adds what you tick, then copies yours in; with nothing new, only that" do

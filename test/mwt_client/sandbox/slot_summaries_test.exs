@@ -208,6 +208,11 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
     assert {:ok, _, _, :already, _, _} =
              Projects.take_slot(username, cwd, :resume, "fix", thread: thread)
 
+    # On unless you turn it off.
+    assert {0, words} = Channel.answer("project", ask, username)
+    assert words =~ "mwt help timeline"
+    assert {:ok, _} = Sandbox.update_settings(username, %{"timeline_recording" => false})
+
     assert {0, words} = Channel.answer("project", ask, username)
     refute words =~ "mwt help timeline"
 
@@ -240,6 +245,7 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
        %{username: username, base: base} = context do
     thread = "already-working"
     run = cli(context, base, [{"CODEX_THREAD_ID", thread}])
+    assert {:ok, _} = Sandbox.update_settings(username, %{"timeline_recording" => false})
 
     assert {output, 0} = run.(["host"])
     refute output =~ "mwt help timeline"

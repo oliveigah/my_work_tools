@@ -338,7 +338,7 @@ defmodule MWTClientWeb.SandboxProjectsLiveTest do
     send(view.pid, :projects_tick)
     render_async(view, 5_000)
     assert has_element?(view, "#slot-state-app-slot-0", "busy")
-    assert has_element?(view, "#slot-timeline-app-slot-0 option[value=default][selected]", "off")
+    assert has_element?(view, "#slot-timeline-app-slot-0 option[value=default][selected]", "on")
 
     view |> form("#slot-timeline-app-slot-0-form", mode: "on") |> render_change()
     assert has_element?(view, "#slot-timeline-app-slot-0 option[value=on][selected]")

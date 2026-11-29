@@ -171,6 +171,7 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(:monitor, if(connected?(socket), do: Monitor.snapshot(username)))
      |> assign(:monitor_by, :cpu)
      |> assign(:vm_errors, %{})
+     |> assign(:runtime_review, false)
      |> assign(:focus, nil)
      |> assign(:firewall_view, nil)
      |> assign(:reading, nil)
@@ -522,7 +523,6 @@ defmodule MWTClientWeb.SandboxLive do
                   image={@image}
                   builds={@builds}
                   created_ref={@created_ref}
-                  memory={@memory}
                   name_form={@name_form}
                   name_error={@name_error}
                   tools={@tools}
@@ -542,6 +542,7 @@ defmodule MWTClientWeb.SandboxLive do
                   host={@host}
                   features_form={@features_form}
                   features_errors={@features_errors}
+                  runtime_review={@runtime_review}
                 />
               <% :handoffs -> %>
                 <HandoffsPage.page
@@ -2450,50 +2451,52 @@ defmodule MWTClientWeb.SandboxLive do
     {:noreply, refresh(socket)}
   end
 
-  def handle_event("change_features", %{"features" => params}, socket) do
-    {:noreply, assign_feature_draft(socket, feature_changes(socket, params), %{})}
+  # The Runtime tab's form reports each change, so the meters follow what
+  # you type and its bar what waits for Apply.
+  def handle_event("runtime_changed", params, socket),
+    do: {:noreply, assign_runtime_draft(socket, params)}
+
+  # Apply first shows when each change applies, once the values are right.
+  def handle_event("review_runtime", params, socket) do
+    socket = assign_runtime_draft(socket, params)
+
+    cond do
+      runtime_changes(socket) == [] ->
+        {:noreply, socket}
+
+      true ->
+        case check_runtime(socket, runtime_attrs(socket)) do
+          :ok -> {:noreply, assign(socket, :runtime_review, true)}
+          {:error, errors} -> {:noreply, assign_runtime_errors(socket, errors)}
+        end
+    end
   end
 
-  def handle_event("apply_features", %{"features" => params}, socket) do
-    attrs = feature_changes(socket, params)
+  def handle_event("cancel_runtime_review", _params, socket),
+    do: {:noreply, assign(socket, :runtime_review, false)}
+
+  def handle_event("apply_runtime", _params, socket) do
+    attrs = runtime_attrs(socket)
+    changes = runtime_changes(socket)
 
     result =
-      cond do
-        attrs["nested_virt"] == "true" and MWTClient.Sandbox.NestedVirt.host() != :allowed ->
-          {:error, %{nested_virt: "This machine needs to allow nested virtualization first."}}
-
-        attrs == %{} ->
-          {:ok, socket.assigns.settings}
-
-        true ->
-          Sandbox.update_settings(socket.assigns.username, attrs)
-      end
+      with :ok <- check_runtime(socket, attrs),
+           do: Sandbox.update_settings(socket.assigns.username, attrs)
 
     case result do
       {:ok, _settings} ->
-        info =
-          cond do
-            Map.has_key?(attrs, "nested_virt") and socket.assigns.vm.exists? ->
-              "Recreate the VM to apply VMs inside the VM."
-
-            Map.has_key?(attrs, "way_of_working") ->
-              "Your way of working reaches agents at the VM's next start."
-
-            Map.has_key?(attrs, "optmem") ->
-              "Agent memory reaches agents at the VM's next start."
-
-            true ->
-              nil
-          end
-
         {:noreply,
          socket
+         |> assign(runtime_review: false, vm_errors: %{})
          |> refresh()
+         |> assign_vm_form()
          |> assign_feature_draft(%{}, %{})
-         |> put_notice(:success, "Features applied", body: info)}
+         |> put_notice(:success, "Settings applied",
+           body: runtime_next(changes, socket.assigns.vm)
+         )}
 
       {:error, errors} ->
-        {:noreply, assign_feature_draft(socket, attrs, errors)}
+        {:noreply, socket |> assign(:runtime_review, false) |> assign_runtime_errors(errors)}
     end
   end
 
@@ -2935,11 +2938,7 @@ defmodule MWTClientWeb.SandboxLive do
     handoff_action(socket, Handoffs.reopen(socket.assigns.username, handoff_id(id)), "Reopened")
   end
 
-  # The size form reports each change, so the meters follow what you type.
-  def handle_event("vm_changed", %{"vm" => params}, socket),
-    do: {:noreply, assign(socket, :vm_form, to_form(params, as: :vm))}
-
-  # Fills in what MWT suggests; Save keeps it.
+  # Fills in what MWT suggests; Apply keeps it.
   def handle_event("use_suggested", _params, socket) do
     %{cpus: cpus, memory_gib: memory_gib} = socket.assigns.resources.suggested
 
@@ -2950,24 +2949,6 @@ defmodule MWTClientWeb.SandboxLive do
       })
 
     {:noreply, assign(socket, :vm_form, to_form(params, as: :vm))}
-  end
-
-  def handle_event("reset_vm_form", _params, socket),
-    do: {:noreply, socket |> assign(:vm_errors, %{}) |> assign_vm_form()}
-
-  def handle_event("save_settings", %{"vm" => params}, socket) do
-    case Sandbox.update_settings(socket.assigns.username, params) do
-      {:ok, _settings} ->
-        {:noreply,
-         socket
-         |> assign(:vm_errors, %{})
-         |> refresh()
-         |> assign_vm_form()
-         |> put_notice(:success, "Settings saved")}
-
-      {:error, errors} ->
-        {:noreply, assign(socket, vm_form: to_form(params, as: :vm), vm_errors: errors)}
-    end
   end
 
   def handle_event("build_image", params, socket) do
@@ -3990,6 +3971,75 @@ defmodule MWTClientWeb.SandboxLive do
     params = base |> Map.merge(params) |> Map.put("_base", Jason.encode!(base))
     assign(socket, features_form: to_form(params, as: :features), features_errors: errors)
   end
+
+  # The Runtime tab's form as you left it: the size fields as typed, the
+  # features as changed from the values the form was drawn from.
+  defp assign_runtime_draft(socket, params) do
+    vm = params["vm"] || socket.assigns.vm_form.params
+
+    socket
+    |> assign(:vm_form, to_form(vm, as: :vm))
+    |> assign_feature_draft(feature_changes(socket, params["features"] || %{}), %{})
+  end
+
+  defp runtime_changes(socket) do
+    %{vm_form: vm_form, features_form: features_form, settings: settings} = socket.assigns
+    Settings.runtime_changes(vm_form, features_form, settings)
+  end
+
+  # What Apply sends: the size fields that differ from the settings, and
+  # the features that differ from what the form was drawn from.
+  defp runtime_attrs(socket) do
+    %{settings: settings, vm_form: form} = socket.assigns
+
+    Settings.vm_fields()
+    |> Enum.map(&{&1, to_string(form[&1].value)})
+    |> Enum.reject(fn {field, value} -> value == to_string(Map.fetch!(settings, field)) end)
+    |> Map.new(fn {field, value} -> {Atom.to_string(field), value} end)
+    |> Map.merge(feature_changes(socket, socket.assigns.features_form.params))
+  end
+
+  # The checks saving makes, and that this machine allows VMs inside the
+  # VM, so the list of changes opens only on values that will be saved.
+  defp check_runtime(socket, attrs) do
+    %{settings: settings, resources: %{most: most}} = socket.assigns
+
+    if attrs["nested_virt"] == "true" and MWTClient.Sandbox.NestedVirt.host() != :allowed do
+      {:error, %{nested_virt: "This machine needs to allow nested virtualization first."}}
+    else
+      with {:ok, _settings} <- MWTClient.Sandbox.Settings.cast(settings, attrs, most), do: :ok
+    end
+  end
+
+  # Each error under its field, in the card that holds it.
+  defp assign_runtime_errors(socket, errors) do
+    {vm_errors, feature_errors} = Map.split(errors, Settings.vm_fields())
+    draft = feature_changes(socket, socket.assigns.features_form.params)
+
+    socket
+    |> assign(:vm_errors, vm_errors)
+    |> assign_feature_draft(draft, feature_errors)
+  end
+
+  # What is left to do once applied, for the VM as it is: a recreate also
+  # starts it again, so it applies what waits for a start too.
+  defp runtime_next(_changes, %{exists?: false}), do: nil
+
+  defp runtime_next(changes, vm) do
+    names = fn applies ->
+      for change <- changes, change.applies == applies, do: change.label
+    end
+
+    case {names.(:recreate), names.(:next_start)} do
+      {[], []} -> nil
+      {[], start} when vm.status == :running -> "Restart the VM to apply #{and_list(start)}."
+      {[], start} -> "At the VM's next start: #{and_list(start)}."
+      {recreate, start} -> "Recreate the VM to apply #{and_list(recreate ++ start)}."
+    end
+  end
+
+  defp and_list([one]), do: one
+  defp and_list(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
 
   defp assign_name_form(socket) do
     assign(
