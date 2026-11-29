@@ -1030,7 +1030,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
   defp seeded(state, count) do
     state
     |> State.change(:memory, fn _ ->
-      %{seed_count: count, seeded_at: State.now(), reviewed: count}
+      # The VM's log starts again from yours: nothing in it was added.
+      %{seed_count: count, seeded_at: State.now(), reviewed: count, added: []}
     end)
     |> State.log(%{
       outcome: :vm,

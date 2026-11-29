@@ -144,9 +144,14 @@ defmodule MWTClient.Sandbox.Inbox do
     put_changed(dir, "bin/mwt-boot", priv("mwt-boot"), 0o755)
 
     # MWT's own OptMem, while it is on: nothing of this machine's.
-    if Keyword.get(opts, :optmem, true),
-      do: put_changed(dir, "bin/memo", Files.read!(Memory.vm_memo()), 0o755),
-      else: drop(dir, "bin/memo")
+    if Keyword.get(opts, :optmem, true) do
+      put_changed(dir, "bin/memo", Files.read!(Memory.vm_memo()), 0o755)
+      # Room in each memory for the mark it gets when it joins yours.
+      put_changed(dir, "optmem-entry-chars", "#{Memory.vm_limit()}\n")
+    else
+      drop(dir, "bin/memo")
+      drop(dir, "optmem-entry-chars")
+    end
 
     # An ACP shell MWT no longer has, which an older MWT put here.
     drop(dir, "bin/mwt-acp")

@@ -407,6 +407,43 @@ defmodule MWTClient.Sandbox.ServerTest do
     assert Sandbox.snapshot(username).memory.reviewed == 2
   end
 
+  test "a review that ended with some refused keeps those added apart: the next offers only the rest",
+       %{username: username} do
+    pid = GenServer.whereis(Store.via(Server, username))
+
+    # The VM, a folder standing in for it, whose memo noted four memories.
+    vm = Path.join(System.tmp_dir!(), "vm-memory-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(vm) end)
+    log = Path.join(vm, "root/.optmem/memory/LOG.txt")
+    File.mkdir_p!(Path.dirname(log))
+
+    File.write!(
+      log,
+      Enum.map_join(0..3, &(String.pad_trailing("##{&1} 2026-11-29 note #{&1}", 319) <> "\n"))
+    )
+
+    MWTClient.StandIns.put_guest(username, MWTClient.Sandbox.Guest.local(vm))
+    :sys.replace_state(pid, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
+
+    assert {:ok, %{entries: entries, upto: 4}} = Sandbox.vm_memories(username)
+    assert Enum.map(entries, & &1.index) == [0, 1, 2, 3]
+
+    # 0 and 2 went in, 1 was refused: 1 and 3 are offered again, never 0 or 2.
+    assert :ok = Server.call(username, {:reviewed, 0, [0, 2]})
+    assert %{reviewed: 0, added: [0, 2]} = Sandbox.snapshot(username).memory
+    assert {:ok, %{entries: entries, upto: 4}} = Sandbox.vm_memories(username)
+    assert Enum.map(entries, & &1.index) == [1, 3]
+
+    # Once the rest went in, all is reviewed: nothing to keep apart.
+    assert :ok = Server.call(username, {:reviewed, 4, [1, 3]})
+    assert %{reviewed: 4, added: []} = Sandbox.snapshot(username).memory
+    assert {:ok, %{entries: []}} = Sandbox.vm_memories(username)
+
+    # And dismissing adds nothing.
+    assert :ok = Sandbox.dismiss_memories(username, 4)
+    assert %{reviewed: 4, added: []} = Sandbox.snapshot(username).memory
+  end
+
   test "a memory sync's copy of the VM's memory comes here as from-vm does, OptMem here or not",
        %{username: username} do
     pid = GenServer.whereis(Store.via(Server, username))

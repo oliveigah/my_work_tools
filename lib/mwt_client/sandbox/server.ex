@@ -284,7 +284,13 @@ defmodule MWTClient.Sandbox.Server do
         # The numbers already given, even one whose saving of this state
         # didn't happen before MWT stopped: its record is kept apart.
         handoff_seq: max(saved[:handoff_seq] || 0, HandoffRecords.max_id(username)),
-        memory: saved[:memory] || %{seed_count: nil, seeded_at: nil, reviewed: 0},
+        # Kept before `added` was, a memory's state has none.
+        memory:
+          Map.put_new(
+            saved[:memory] || %{seed_count: nil, seeded_at: nil, reviewed: 0},
+            :added,
+            []
+          ),
         folders: folders,
         host: %{facts: HostInfo.facts(), tools: nil, probed_at: nil, probing?: false},
         build: nil,
@@ -819,18 +825,32 @@ defmodule MWTClient.Sandbox.Server do
   # before any command can reach a replacement VM under the same name.
   defp answer(:copies_idle, from, state), do: {:noreply, Copying.await_idle(state, from)}
 
+  # A review's end: everything up to `upto` seen, and `added`, the
+  # positions of the VM's memories that joined yours. One that ended with
+  # some refused says `upto` 0: those added are kept apart, so the next
+  # review doesn't offer them again; past the position, none is needed.
   defp answer({:reviewed, upto, added}, _from, state) do
     state =
       state
-      |> State.change(:memory, &%{&1.memory | reviewed: max(&1.memory.reviewed, upto)})
+      |> State.change(:memory, fn state ->
+        reviewed = max(state.memory.reviewed, upto)
+
+        kept =
+          (Map.get(state.memory, :added, []) ++ added)
+          |> Enum.uniq()
+          |> Enum.filter(&(&1 >= reviewed))
+          |> Enum.sort()
+
+        state.memory |> Map.put(:reviewed, reviewed) |> Map.put(:added, kept)
+      end)
       |> State.changed()
 
     state =
-      if added > 0,
+      if added != [],
         do:
           State.log(state, %{
             outcome: :vm,
-            summary: "#{added} of the VM's memories added to yours"
+            summary: "#{length(added)} of the VM's memories added to yours"
           }),
         else: state
 

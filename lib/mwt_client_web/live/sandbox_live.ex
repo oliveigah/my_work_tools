@@ -926,14 +926,24 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_event("review_memories", _params, socket) do
     case Sandbox.vm_memories(socket.assigns.username) do
       {:ok, %{entries: entries, upto: upto, more: more, size: size}} ->
+        # What won't fit yours once marked, said before you add anything.
+        limit = MWTClient.Sandbox.Memory.host_limit()
+
+        errors =
+          for entry <- entries,
+              why = MWTClient.Sandbox.Memory.too_long(marked(entry), limit),
+              into: %{},
+              do: {entry.index, why}
+
         review = %{
           entries: entries,
           upto: upto,
           more: more,
           size: size,
+          limit: limit,
           picked: nil,
           texts: %{},
-          errors: %{}
+          errors: errors
         }
 
         {:noreply, assign(socket, :memory_review, review)}
@@ -964,9 +974,32 @@ defmodule MWTClientWeb.SandboxLive do
       for index <- Map.get(choices, "pick", []),
           {index, ""} <- [Integer.parse(index)],
           entry = Enum.find(review.entries, &(&1.index == index)),
-          do: {entry, String.trim(texts[to_string(index)] || "[vm] " <> entry.text)}
+          do: {entry, String.trim(texts[to_string(index)] || marked(entry))}
 
-    bring_back(socket, review, picked, sync?)
+    # One that doesn't fit yours stops them all, before any goes in.
+    case for {entry, text} <- picked,
+             why = MWTClient.Sandbox.Memory.too_long(text, review[:limit] || 280),
+             do: {entry, text, why} do
+      [] ->
+        bring_back(socket, review, picked, sync?)
+
+      long ->
+        {:noreply,
+         socket
+         |> assign(:memory_review, %{
+           review
+           | picked: MapSet.new(picked, fn {entry, _} -> entry.index end),
+             texts:
+               Map.merge(
+                 review.texts,
+                 Map.new(picked, fn {entry, text} -> {entry.index, text} end)
+               ),
+             errors: Map.new(long, fn {entry, _, why} -> {entry.index, why} end)
+         })
+         |> put_notice(:warning, "#{length(long)} too long for your memory",
+           body: "Nothing was added or copied: shorten each one marked, or untick it."
+         )}
+    end
   end
 
   def handle_event("bring_back", _params, socket), do: {:noreply, socket}
@@ -4259,12 +4292,19 @@ defmodule MWTClientWeb.SandboxLive do
   defp preset_name(%{id: id}) when id in [:token, :network, :saved_command], do: ""
   defp preset_name(%{name: name}), do: name
 
+  # A memory of the VM's as it joins yours: marked.
+  defp marked(entry), do: MWTClient.Sandbox.Memory.mark() <> entry.text
+
   # The memories ticked in the review join yours; with `sync?`, yours is
   # then copied into the VM. A text memo refuses stays in the review, with
   # its reason, and nothing is copied.
   defp bring_back(socket, review, picked, sync?) do
     results =
-      Sandbox.bring_back(socket.assigns.username, Enum.map(picked, &elem(&1, 1)), review.upto)
+      Sandbox.bring_back(
+        socket.assigns.username,
+        Enum.map(picked, fn {entry, text} -> {entry.index, text} end),
+        review.upto
+      )
 
     failed =
       for {{entry, text}, {:error, message}} <- Enum.zip(picked, results),

@@ -263,7 +263,7 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
                   name={"review[text][#{entry.index}]"}
                   rows="2"
                   class="mt-1 w-full resize-y rounded-md border border-line-soft bg-deep/40 px-2 py-1.5 text-xs leading-5 text-ink outline-none focus:border-accent/60"
-                >{@review.texts[entry.index] || "[vm] " <> entry.text}</textarea>
+                >{@review.texts[entry.index] || MWTClient.Sandbox.Memory.mark() <> entry.text}</textarea>
                 <p
                   :if={@review.errors[entry.index]}
                   id={"memory-error-#{entry.index}"}

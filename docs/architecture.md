@@ -475,7 +475,10 @@ the VM                           your machine                  a Git server
   the VM needs nothing of this machine. A sync copies the VM's memory,
   under memo's lock, into the workspace's `from-vm/optmem`, which comes
   here as `from-vm` does, whether or not you have OptMem; yours, when you
-  do, takes what you tick from the VM's notes and is then copied in. It is
+  do, takes what you tick from the VM's notes and is then copied in. A
+  note joins yours marked `[vm] `, so the VM's memory takes notes 5 bytes
+  shorter than yours does, set at each boot and after each copy of yours,
+  and the review says before you add anything which won't fit. It is
   a feature, on unless you turn it off: off, the VM gets no `memo` and the
   instructions say nothing of it, and what agents noted stays.
 - **`priv/sandbox/agents.md` every session; a guide when a task needs
