@@ -918,6 +918,11 @@ defmodule MWTClientWeb.SandboxLive do
     end
   end
 
+  # With no OptMem here, nothing joins yours: the sync only copies the VM's
+  # memory out, into the workspace's from-vm.
+  def handle_event("review_memories", _params, %{assigns: %{memory: %{host?: false}}} = socket),
+    do: {:noreply, copy_memory_in(socket, %{size: nil}, 0)}
+
   def handle_event("review_memories", _params, socket) do
     case Sandbox.vm_memories(socket.assigns.username) do
       {:ok, %{entries: entries, upto: upto, more: more, size: size}} ->
@@ -2441,6 +2446,9 @@ defmodule MWTClientWeb.SandboxLive do
             Map.has_key?(attrs, "way_of_working") ->
               "Your way of working reaches agents at the VM's next start."
 
+            Map.has_key?(attrs, "optmem") ->
+              "Agent memory reaches agents at the VM's next start."
+
             true ->
               nil
           end
@@ -3902,6 +3910,7 @@ defmodule MWTClientWeb.SandboxLive do
     base = %{
       "timeline_recording" => to_string(SlotSummaries.default_enabled?(settings)),
       "nested_virt" => to_string(settings.nested_virt),
+      "optmem" => to_string(MWTClient.Sandbox.Settings.optmem?(settings)),
       "host_notes" => settings.host_notes,
       "confine_reads" => Enum.join(settings.confine_reads || [], "\n"),
       "way_of_working" => settings.way_of_working
@@ -4305,17 +4314,26 @@ defmodule MWTClientWeb.SandboxLive do
     )
   end
 
-  # Yours into the VM, unless it noted more since the review read its log.
+  # The VM's memory out, into the workspace's from-vm, then yours into the
+  # VM when you have OptMem, unless it noted more since the review read its
+  # log.
   defp copy_memory_in(socket, review, added) do
     added_words = if added > 0, do: "#{added} added to your memory; ", else: ""
 
-    case Sandbox.seed_memory(socket.assigns.username, review.size) do
+    yours =
+      if socket.assigns.memory.host?,
+        do: ", then yours into the VM",
+        else: ". OptMem isn't installed here, so nothing of yours goes in"
+
+    case Sandbox.sync_memory(socket.assigns.username, review.size) do
       :ok ->
         socket
         |> assign(:memory_review, nil)
         |> refresh()
         |> put_notice(:success, "Syncing the VM's memory",
-          body: added_words <> "yours is being copied into the VM."
+          body:
+            added_words <>
+              "the VM's is being copied to ~/mwt-vm/from-vm/optmem#{yours}."
         )
 
       {:error, :not_running} ->
@@ -4326,11 +4344,6 @@ defmodule MWTClientWeb.SandboxLive do
       {:error, :busy} ->
         put_notice(socket, :info, "The VM is busy; try again in a moment",
           body: added_words <> "nothing was copied into the VM yet."
-        )
-
-      {:error, :no_memory} ->
-        put_notice(socket, :warning, "No memory of yours to copy",
-          body: "OptMem isn't set up on this machine."
         )
     end
   end

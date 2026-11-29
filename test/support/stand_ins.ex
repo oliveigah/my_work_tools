@@ -9,7 +9,8 @@ defmodule MWTClient.StandIns do
   time, and none sees another's.
 
   An identity with no stand-in reaches its VM as it would outside tests,
-  and finds it stopped; Zed never opens, whatever the identity.
+  and finds it stopped; Zed and the browser never open, whatever the
+  identity.
   `test_helper.exs` makes the table before any test runs.
 
   The workspace (`MWTClient.Sandbox.Workspace`) goes in a home folder of
@@ -44,6 +45,22 @@ defmodule MWTClient.StandIns do
   doing nothing, until the test ends. It returns what `Zed.open/3` does.
   """
   def on_zed(username, fun) when is_function(fun, 1), do: put(:zed, username, fun)
+
+  @doc """
+  Calls `fun` with the URL MWT would open in your browser for `username`,
+  instead of opening nothing, until the test ends. It returns what
+  `MWTClient.Sandbox.Browser.open/2` does.
+  """
+  def on_browser(username, fun) when is_function(fun, 1), do: put(:browser, username, fun)
+
+  @doc false
+  # Browser's `:open`: with no stand-in, nothing opens.
+  def open_browser(username, url) do
+    case lookup(:browser, username) do
+      nil -> :ok
+      fun -> fun.(url)
+    end
+  end
 
   @doc false
   # Projects' `:guest`: the stand-in for this identity's VM, or nil.

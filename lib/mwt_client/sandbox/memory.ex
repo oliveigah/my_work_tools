@@ -6,7 +6,11 @@ defmodule MWTClient.Sandbox.Memory do
   `msb exec` (the guest map, `MWTClient.Sandbox.Guest`).
 
     * The `memo` tool and an empty memory are put there by the VM itself,
-      after each boot (`priv/sandbox/mwt-boot`), from `/mnt/mwt/bin/memo`.
+      after each boot (`priv/sandbox/mwt-boot`), from `/mnt/mwt/bin/memo`,
+      while the OptMem feature is on (`MWTClient.Sandbox.Settings`). The
+      tool is MWT's own copy of OptMem (`vm_memo/0`): one file, vendored
+      at the commit `scripts/optmem.pin` names (`pin/0`), never what this
+      machine has. Yours is needed only to bring notes back and to seed.
     * `fetch/2` - what the VM noted from a position on: its `LOG.txt`, read
       through the VM, at most 64 MiB of it, as data. The log is memo's
       fixed 320-byte records (position is identity), so a record the VM is
@@ -20,6 +24,10 @@ defmodule MWTClient.Sandbox.Memory do
       in the VM note things. What the VM had is moved aside, never deleted.
       Given the size of the VM's log when you reviewed it, it refuses when
       the VM noted more since, so nothing unreviewed is moved aside unseen.
+    * `export/2` - a copy of the VM's memory (`LOG.txt`, `TREE/`,
+      `config`), taken under memo's lock there, into a folder of the VM:
+      the workspace's `from-vm/optmem`, which then comes to this machine,
+      at each sync, whether or not you have OptMem here.
     * `bring_back/1` - adds chosen entries to your memory with `memo note`.
     * `move_in/2` - a VM made before 2026-11-16 kept its memory in a folder
       of this machine; the first start of one with the disk copies it in.
@@ -93,6 +101,26 @@ defmodule MWTClient.Sandbox.Memory do
   @doc "Where the VM keeps its memory."
   @spec vm_path() :: Path.t()
   def vm_path, do: @vm
+
+  @pin_file Path.expand("../../../scripts/optmem.pin", __DIR__)
+  @external_resource @pin_file
+  @pin (for line <- File.read!(@pin_file) |> String.split("\n"),
+            line =~ ~r/^[A-Z0-9_]+=/,
+            into: %{} do
+          [key, value] = String.split(line, "=", parts: 2)
+          {key, value}
+        end)
+
+  @doc """
+  The OptMem MWT ships: `REPOSITORY`, `REVISION` and `MEMO_SHA256`, from
+  `scripts/optmem.pin` (`mix optmem.update REVISION` moves it).
+  """
+  @spec pin() :: %{String.t() => String.t()}
+  def pin, do: @pin
+
+  @doc "The `memo` tool the VM gets: MWT's vendored copy of OptMem, at `pin/0`'s commit."
+  @spec vm_memo() :: Path.t()
+  def vm_memo, do: Path.join([:code.priv_dir(:mwt_client), "optmem", "memo"])
 
   @doc "Your `memo` tool, or nil when OptMem isn't installed here."
   @spec host_memo() :: Path.t() | nil
@@ -192,6 +220,75 @@ defmodule MWTClient.Sandbox.Memory do
       end
     else
       {:error, "there is no OptMem memory at #{source} to copy"}
+    end
+  end
+
+  # Run in the VM by python3: the VM's memory, as memo shares it, copied
+  # under memo's lock beside the folder it goes to, then put in its place.
+  # Plain files a copy back takes: nothing executable, no link, no name
+  # starting with a dot or a dash. Prints how many memories the log holds.
+  @export ~S"""
+  import fcntl, os, shutil, sys
+  root, target, record = sys.argv[1], sys.argv[2], int(sys.argv[3])
+  memory = os.path.join(root, "memory")
+  log = os.path.join(memory, "LOG.txt")
+  if not os.path.isfile(log):
+      print("none")
+      sys.exit(0)
+  incoming = target + ".incoming"
+  shutil.rmtree(incoming, ignore_errors=True)
+  os.makedirs(incoming, mode=0o755)
+
+  def plain(name):
+      return not name.startswith((".", "-"))
+
+  def take(source, dest):
+      if os.path.islink(source) or not plain(os.path.basename(source)):
+          return
+      if os.path.isdir(source):
+          os.makedirs(dest, mode=0o755, exist_ok=True)
+          for name in sorted(os.listdir(source)):
+              take(os.path.join(source, name), os.path.join(dest, name))
+      elif os.path.isfile(source):
+          shutil.copyfile(source, dest)
+          os.chmod(dest, 0o644)
+
+  with open(os.path.join(memory, ".lock"), "a") as lock:
+      fcntl.flock(lock, fcntl.LOCK_EX)
+      for name in ["LOG.txt", "TREE", "config"]:
+          take(os.path.join(memory, name), os.path.join(incoming, name))
+      size = os.path.getsize(log)
+  if os.path.lexists(target):
+      shutil.rmtree(target)
+  os.rename(incoming, target)
+  print(size // record)
+  """
+
+  @doc """
+  Copies the VM's memory, behind `guest`, into `folder` there (made, or
+  replaced whole), under memo's lock, so no note is caught half written:
+  `{:ok, count}` with how many memories it holds, `{:error, :empty}` when
+  the VM has none yet.
+  """
+  @spec export(map(), Path.t()) :: {:ok, non_neg_integer()} | {:error, :empty | String.t()}
+  def export(guest, folder) do
+    args = [guest.place.(@vm), guest.place.(folder), to_string(@record)]
+
+    case guest.exec.(["python3", "-I", "-c", @export | args]) do
+      {:ok, "none\n"} ->
+        {:error, :empty}
+
+      {:ok, output} ->
+        case Integer.parse(String.trim(output)) do
+          {count, ""} ->
+            {:ok, count}
+
+          _other ->
+            {:error, "Copying the VM's memory out answered: #{String.slice(output, 0, 200)}"}
+        end
+
+      {:error, message} ->
+        {:error, "Copying the VM's memory out failed: #{message}"}
     end
   end
 

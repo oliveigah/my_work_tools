@@ -136,7 +136,7 @@ defmodule MWTClient.Sandbox.Presets do
       blurb:
         "Built in: agents in the VM read, add and change your notes, diagrams, flash cards and HTTP samples in MWT.",
       guide: [
-        "Agents reach them with mwt mcp, an MCP server MWT registers with Claude Code and Codex in the VM. Nothing in the VM holds a token for them.",
+        "Agents reach them with mwt mcp, an MCP server MWT registers with Claude Code, Codex and Antigravity in the VM. Nothing in the VM holds a token for them.",
         "Three grants, each enabled on startup: reading and adding auto-approved; changing what exists asks, showing every change as a diff for you to allow.",
         "Every change keeps what it replaced as a version: restore it from the item's Versions."
       ],

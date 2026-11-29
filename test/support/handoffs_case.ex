@@ -281,15 +281,12 @@ defmodule MWTClient.HandoffsCase do
       MWTClient.Executable.cmd(program, command,
         cd: cwd,
         env:
-          [
-            {"PATH", bin <> ":" <> System.get_env("PATH")},
-            {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(username)},
-            {"MWT_AGENT", "claude"},
-            {"MWT_THREAD", nil},
-            {"CLAUDE_CODE_SESSION_ID", nil},
-            {"CLAUDE_PID", nil},
-            {"CODEX_THREAD_ID", nil}
-          ]
+          ([
+             {"PATH", bin <> ":" <> System.get_env("PATH")},
+             {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(username)},
+             {"MWT_AGENT", "claude"},
+             {"MWT_THREAD", nil}
+           ] ++ Enum.map(MWTClient.Sandbox.Agents.variables(), &{&1, nil}))
           |> Kernel.++(git_env())
           |> Map.new()
           |> Map.merge(Map.new(env))

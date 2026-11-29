@@ -180,4 +180,49 @@ defmodule MWTClient.Sandbox.MemoryTest do
     assert Memory.move_in(guest, folder) == :none
     assert texts(optmem) == ["kept here"]
   end
+
+  describe "the VM's memory copied out" do
+    test "as memo shares it, plain files, into a folder of the VM made whole", %{
+      guest: guest,
+      optmem: optmem
+    } do
+      memory = Path.join(optmem, "memory")
+      write_log(memory, [record(1, "first"), record(2, "second")])
+      File.write!(Path.join(memory, "config"), "leaf_size=64\n")
+      File.mkdir_p!(Path.join(memory, "TREE"))
+      File.write!(Path.join(memory, "TREE/2"), "a summary\n")
+      File.write!(Path.join(memory, ".lock"), "")
+      File.chmod!(Path.join(memory, "TREE/2"), 0o755)
+
+      # The workspace's from-vm, as the VM has it; an older copy there goes.
+      out = "/home/me/mwt-vm/from-vm/optmem"
+      stale = guest.place.(Path.join(out, "TREE/stale"))
+      File.mkdir_p!(Path.dirname(stale))
+      File.write!(stale, "old")
+
+      assert {:ok, 2} = Memory.export(guest, out)
+
+      copy = guest.place.(out)
+      assert File.read!(Path.join(copy, "LOG.txt")) == record(1, "first") <> record(2, "second")
+      assert File.read!(Path.join(copy, "config")) == "leaf_size=64\n"
+      assert File.read!(Path.join(copy, "TREE/2")) == "a summary\n"
+      refute File.exists?(Path.join(copy, ".lock"))
+      refute File.exists?(Path.join(copy, "TREE/stale"))
+      refute File.exists?(copy <> ".incoming")
+
+      # What a copy back takes: nothing executable.
+      for file <- Path.wildcard(Path.join(copy, "**/*")),
+          File.regular?(file),
+          do: assert(Bitwise.band(File.stat!(file).mode, 0o111) == 0, file)
+
+      # The VM's own memory is as it was.
+      assert File.exists?(Path.join(memory, ".lock"))
+      assert texts(optmem) == ["first", "second"]
+    end
+
+    test "a VM with no memory yet copies nothing", %{guest: guest} do
+      assert {:error, :empty} = Memory.export(guest, "/home/me/mwt-vm/from-vm/optmem")
+      refute File.exists?(guest.place.("/home/me/mwt-vm/from-vm/optmem"))
+    end
+  end
 end

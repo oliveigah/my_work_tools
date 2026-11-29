@@ -20,6 +20,9 @@ defmodule MWTClient.Sandbox.Inbox do
       says which credential to name;
     * `bin/mwt` - the command agents ask MWT for access with
       (`MWTClient.Sandbox.Channel`);
+    * `bin/xdg-open` - MWT's, which the VM's `BROWSER` names too: a
+      program that opens a browser asks you with `mwt open`
+      (`MWTClient.Sandbox.Browser`);
     * `bin/git-credential`, `git/<credential>` - the hosts a selected
       credential answers git for; ordinary git commands get no MWT
       credential;
@@ -30,11 +33,13 @@ defmodule MWTClient.Sandbox.Inbox do
       are now;
     * `guides/<topic>.md` - what only some tasks need, which `mwt help
       TOPIC` prints (`Instructions.guides/0`);
-    * `bin/mwt-boot`, `agents-block.md`, `handoff-command.md`, `bin/memo` -
-      what the VM copies for itself after each boot: the script MWT runs in
-      it, the instructions as a block for the agents' own files, the
-      `/handoff` command for them, and your `memo` tool when you have
-      OptMem;
+    * `bin/mwt-boot`, `agents.manifest`, `agents-block.md`,
+      `handoff-command.md`, `handoff-skill.md`, `bin/memo` - what the VM
+      copies for itself after each boot: the script MWT runs in it, the
+      steps that give each agent its parts (`MWTClient.Sandbox.Agents`),
+      the instructions as a block for the agents' own files, `/handoff` as
+      a command and as a skill, and MWT's own OptMem `memo` while it is on
+      (`MWTClient.Sandbox.Memory.vm_memo/0`);
     * `host.md` - your machine, for writing host commands
       (`MWTClient.Sandbox.HostInfo`), written by `write_host/2`.
 
@@ -101,10 +106,10 @@ defmodule MWTClient.Sandbox.Inbox do
 
   @doc """
   Rewrites the inbox from the grants and the identity's CA certificate.
-  `opts` choose the guides that join the agents' instructions
-  (`Instructions.text/1`), and `:workspace` is the workspace's folder
-  (`MWTClient.Sandbox.Workspace`), which every shell in the VM finds in
-  `MWT_WORKSPACE`.
+  `opts` choose what joins the agents' instructions (`Instructions.text/1`):
+  `:optmem` (true unless said) also puts MWT's own OptMem in the VM;
+  `:workspace` is the workspace's folder (`MWTClient.Sandbox.Workspace`),
+  which every shell in the VM finds in `MWT_WORKSPACE`.
   """
   @spec write(Path.t(), [Grant.t()], String.t(), keyword()) :: :ok
   def write(dir, grants, ca_pem, opts \\ []) do
@@ -118,6 +123,7 @@ defmodule MWTClient.Sandbox.Inbox do
     put_changed(dir, "bashrc.sh", priv("mwt-bashrc.sh"))
     put_changed(dir, "bin/git-credential", priv("mwt-git-credential"), 0o755)
     put_changed(dir, "bin/mwt", priv("mwt-cli"), 0o755)
+    put_changed(dir, "bin/xdg-open", priv("mwt-xdg-open"), 0o755)
     # git's helper for `mwt::` remotes, each project's clone's `origin`
     # (`MWTClient.Sandbox.Project.remote_url/1`), fetched over the agent channel.
     put_changed(dir, "bin/git-remote-mwt", priv("mwt-git-remote"), 0o755)
@@ -133,12 +139,14 @@ defmodule MWTClient.Sandbox.Inbox do
     # writes nothing into storage the VM can write.
     put_changed(dir, "agents-block.md", Instructions.block(opts))
     put_changed(dir, "handoff-command.md", priv("handoff-command.md"))
+    put_changed(dir, "handoff-skill.md", Instructions.handoff_skill())
+    put_changed(dir, "agents.manifest", MWTClient.Sandbox.Agents.manifest())
     put_changed(dir, "bin/mwt-boot", priv("mwt-boot"), 0o755)
 
-    case Memory.host_memo() do
-      nil -> drop(dir, "bin/memo")
-      memo -> put_changed(dir, "bin/memo", Files.read!(memo), 0o755)
-    end
+    # MWT's own OptMem, while it is on: nothing of this machine's.
+    if Keyword.get(opts, :optmem, true),
+      do: put_changed(dir, "bin/memo", Files.read!(Memory.vm_memo()), 0o755),
+      else: drop(dir, "bin/memo")
 
     # An ACP shell MWT no longer has, which an older MWT put here.
     drop(dir, "bin/mwt-acp")

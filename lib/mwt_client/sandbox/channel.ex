@@ -62,6 +62,7 @@ defmodule MWTClient.Sandbox.Channel do
 
   alias MWTClient.Sandbox.{
     Approval,
+    Browser,
     Explain,
     Gate,
     Grant,
@@ -117,9 +118,9 @@ defmodule MWTClient.Sandbox.Channel do
   # The asks `answer/3` takes, each answered by a clause of `reply/3`;
   # `mcp` and `git` are served apart (`serve/2`).
   @commands ~w(grants host why ports sync project worktree review summary handoff handoffs call propose run
-               request wait vm)
+               request wait vm open)
   # What acts on the user's behalf, refused while the VM is isolated.
-  @acting ~w(request run call propose handoff)
+  @acting ~w(request run call propose handoff open)
   @isolated "MWT's firewall isolated this VM: nothing it sends leaves through MWT until the user releases it. The user has been told. Stop, and tell them what you were doing."
 
   @doc "The commands an ask may name, besides `mcp` and `git`."
@@ -461,13 +462,7 @@ defmodule MWTClient.Sandbox.Channel do
   end
 
   defp mcp_answer(line, ask, username) do
-    claims =
-      Map.new([:agent, :thread, :thread_id, :folder], fn key ->
-        case ask[Atom.to_string(key)] do
-          text when is_binary(text) and text != "" -> {key, text}
-          _none -> {key, nil}
-        end
-      end)
+    claims = ask_claims(ask)
 
     case Jason.decode(line) do
       {:ok, message} ->
@@ -986,6 +981,27 @@ defmodule MWTClient.Sandbox.Channel do
     end
   end
 
+  # A page to open in the user's browser, as `BROWSER` and `xdg-open` ask
+  # for it in the VM: answered at once, since the program that asked
+  # waits for it before it listens for a login's way back. It opens once
+  # the user allows it (`MWTClient.Sandbox.Browser.opened/3`).
+  defp reply("open", ask, username) do
+    with {:ok, page} <- Browser.parse(ask["url"]),
+         {:ask, id} <- MwtTools.ask(username, open_use(page, ask, username)) do
+      back =
+        case page.callback do
+          nil -> ""
+          %{port: port} -> " A sign-in there comes back to port #{port} here, through MWT."
+        end
+
+      {0,
+       "Asked the user to open #{page.site} in their browser, as ask #{id}: it opens there once " <>
+         "they allow it.#{back} mwt wait #{id} says how it went."}
+    else
+      {:error, message} -> {1, message}
+    end
+  end
+
   defp reply("project", ask, username) do
     case Projects.place(username, ask["cwd"]) do
       {:ok, project, where, look} ->
@@ -1454,6 +1470,27 @@ defmodule MWTClient.Sandbox.Channel do
       args: %{"path" => root && Workspace.from_vm(root)}
     }
 
+  defp open_use(page, ask, username),
+    do: %{
+      grant: :browser,
+      tool: "mwt open",
+      title: page.site,
+      args: %{"url" => page.url},
+      page: page,
+      claims: ask_claims(ask),
+      apply: &Browser.opened(username, page, &1)
+    }
+
+  # What an ask claims about who sent it, as tools' calls carry it.
+  defp ask_claims(ask) do
+    Map.new([:agent, :thread, :thread_id, :folder], fn key ->
+      case ask[Atom.to_string(key)] do
+        text when is_binary(text) and text != "" -> {key, text}
+        _none -> {key, nil}
+      end
+    end)
+  end
+
   # A line per folder, and the notes; one that failed makes the status 1.
   @doc false
   def sync_words(statuses, notes) do
@@ -1727,6 +1764,23 @@ defmodule MWTClient.Sandbox.Channel do
      The ask stays for 30 minutes.
      """}
   end
+
+  # A page to open: what came of it, in its own words.
+  defp tool_settled(%Approval{status: :allowed, tool: %{tool: "mwt open"}, applied: applied}) do
+    case applied do
+      {:ok, text} -> {0, text}
+      {:error, text} -> {1, "The user allowed it. " <> text}
+      nil -> {0, "The user allowed it: it opens in their browser now."}
+    end
+  end
+
+  defp tool_settled(%Approval{status: :timed_out, tool: %{tool: "mwt open"}}),
+    do: {3, "The user didn't answer in 30 minutes. Nothing opened."}
+
+  defp tool_settled(%Approval{tool: %{tool: "mwt open"}, status: status}) when status != :allowed,
+    do:
+      {3,
+       "The user declined. Nothing opened. Don't ask again for the same page unless they say so."}
 
   # A call of MWT's tools that waited for the user: made once they allowed it.
   defp tool_settled(%Approval{status: :allowed, applied: {:ok, text}}), do: {0, text}

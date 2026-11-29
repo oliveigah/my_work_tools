@@ -92,6 +92,14 @@ mwt - ask MWT, the user's control panel, for access
       address in the VM, opens there by itself, at this VM's address and
       the same port. Other ports stay in the VM. Give the user the URL.
 
+  mwt open URL
+      Ask the user to open URL, http or https, in their browser, on their
+      machine: what BROWSER and xdg-open do here, so a program that opens
+      a browser (a login, say) asks by itself. Use it for a URL a tool only
+      prints. It returns at once; the page opens once they allow it. A
+      login that comes back to 127.0.0.1:PORT reaches that port here.
+      mwt wait ID says how it went.
+
   mwt call ID [NAME=value ...] --reason "why now" [--timeout 120] [--wait 60]
       Use a fixed call: a grant holding a template, which MWT builds and
       carries out from your values. mwt grants lists them under their
@@ -228,8 +236,8 @@ mwt - ask MWT, the user's control panel, for access
   mwt mcp
       MWT's own tools over MCP, on stdio: read, add and change the user's
       notes, diagrams, flash cards and HTTP request samples in MWT. Already
-      set up for Claude Code and Codex in this VM; for another agent, run
-      it as a stdio MCP server. No token: the grants mwt-read, mwt-create
+      set up for Claude Code, Codex and Antigravity in this VM; for another
+      agent, run it as a stdio MCP server. No token: the grants mwt-read, mwt-create
       and mwt-change decide each call, and a change may wait for the user.
 
   mwt project
@@ -348,7 +356,8 @@ ask was wrong, 2 still waiting for the user, 3 declined or given up, 4 MWT
 isn't answering (locked or closed). Of project, worktree, review, handoff and handoffs: 0 done,
 1 not done (the reason is printed), 4 MWT isn't answering. Of vm: 0 this is
 the VM MWT runs, 1 there is no record to compare, 3 this is not the VM MWT
-runs, 4 MWT isn't answering.
+runs, 4 MWT isn't answering. Of open: 0 asked, 1 not a page MWT opens
+(the reason is printed), 4 MWT isn't answering.
 
 Exit status of run, call, and wait on either: the command's own status when it ran
 and its output came back (124 if it hit its time limit). Otherwise, with a
@@ -418,37 +427,86 @@ number() {
   printf '%s' "$2"
 }
 
+# The agents MWT supports, a line each: ID|PROCESSES|THREAD|TITLE|PID, its
+# processes' names as patterns apart by spaces, the variable naming its
+# thread, the function (TITLE_title) reading that thread's title, and a
+# variable holding its own pid, the last two when it has them. Written by
+# MWTClient.Sandbox.Agents.identity_table/0, which a test holds equal.
+agents_table='claude|claude*|CLAUDE_CODE_SESSION_ID|claude|CLAUDE_PID
+codex|codex*|CODEX_THREAD_ID|codex|
+antigravity|localharness* agy_acp_server*|ANTIGRAVITY_CONVERSATION_ID||'
+
+# The supported agent a process name is, or nothing.
+agent_of() {
+  local id processes pattern names
+  while IFS='|' read -r id processes _; do
+    read -r -a names <<< "$processes"
+    for pattern in "${names[@]}"; do
+      # shellcheck disable=SC2254
+      case $1 in $pattern) printf '%s' "$id"; return ;; esac
+    done
+  done <<< "$agents_table"
+}
+
+# The thread an agent's line names, when its variable is set: its id, and
+# its title where the agent keeps one. Fails when it isn't set.
+thread_of() {
+  local id variable title
+  while IFS='|' read -r id _ variable title _; do
+    [ "$id" = "$1" ] || continue
+    [ -n "${!variable:-}" ] || return 1
+    thread_id=${!variable}
+    [ -n "$title" ] && thread=$("${title}_title" "$thread_id")
+    return 0
+  done <<< "$agents_table"
+  return 1
+}
+
 # Who is asking, so the user can tell which thread an ask comes from: the
 # agent (from the processes above this one), its thread's id and title, and
 # the folder it works in. All claims, shown to the user as such. MWT_AGENT
 # and MWT_THREAD override the agent and the title.
 agent="" agent_pid="" thread_id="" thread="" folder=""
 identify() {
-  local pid=$PPID comm _
+  local pid=$PPID comm known id pid_variable _
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
     [ "$pid" -gt 1 ] 2>/dev/null || break
     comm=$(cat "/proc/$pid/comm" 2>/dev/null) || break
+    known=$(agent_of "$comm")
+    if [ -n "$known" ]; then
+      agent=$known agent_pid=$pid
+      break
+    fi
+    # Agents MWT doesn't support, named as they run.
     case $comm in
-      claude* | codex* | gemini* | aider* | opencode* | goose* | cursor* | amp* | zed*)
+      gemini* | aider* | opencode* | goose* | cursor* | amp* | zed*)
         agent=$comm agent_pid=$pid
         break
         ;;
     esac
     pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
   done
-  [ -n "${CLAUDE_PID:-}" ] && [ -d "/proc/$CLAUDE_PID" ] && agent_pid=$CLAUDE_PID
+  # An agent that says its own pid knows it best.
+  while IFS='|' read -r id _ _ _ pid_variable; do
+    if [ -n "$pid_variable" ] && [ -n "${!pid_variable:-}" ] && [ -d "/proc/${!pid_variable}" ]; then
+      agent_pid=${!pid_variable}
+      [ -z "$agent" ] && agent=$id
+      break
+    fi
+  done <<< "$agents_table"
   [ -n "${MWT_AGENT:-}" ] && agent=$MWT_AGENT
   [ -z "$agent" ] && agent="an agent"
 
   [ -n "$agent_pid" ] && folder=$(readlink "/proc/$agent_pid/cwd" 2>/dev/null)
   [ -z "$folder" ] && folder=$PWD
 
-  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
-    thread_id=$CLAUDE_CODE_SESSION_ID
-    thread=$(claude_title "$thread_id")
-  elif [ -n "${CODEX_THREAD_ID:-}" ]; then
-    thread_id=$CODEX_THREAD_ID
-    thread=$(codex_title "$thread_id")
+  # The thread: the asking agent's own, else the first supported agent's
+  # whose variable is set, as a command run where the processes don't say
+  # which agent it is still carries.
+  if ! thread_of "$agent"; then
+    while IFS='|' read -r id _; do
+      thread_of "$id" && break
+    done <<< "$agents_table"
   fi
   [ -n "${MWT_THREAD:-}" ] && thread=$MWT_THREAD
 }
@@ -1200,6 +1258,20 @@ SUMMARY
   fi
   identify
   send "{\"command\":\"summary\",\"cwd\":$(json "$(pwd -P)"),\"kind\":$(json "$summary_kind"),\"text\":$(json "$1"),\"details\":$(json "$summary_detail"),$(identity)}"
+fi
+
+# A page to open in the user's browser: what BROWSER and xdg-open run here
+# (MWT's xdg-open in this folder), for programs and agents alike. Exact
+# arguments, before the shared option parser: a URL is no option. It
+# returns once MWT has the ask, without waiting for the user, since the
+# program that opened a browser often listens for its login only then.
+if [ "$command" = open ]; then
+  if [ $# -ne 1 ] || [ "${1#-}" != "$1" ]; then
+    echo 'mwt: use mwt open URL, with one http or https URL' >&2
+    exit 1
+  fi
+  identify
+  send "{\"command\":\"open\",\"url\":$(json "$1"),$(identity)}"
 fi
 
 # This is local execution, with exact arguments, not a host-command ask.

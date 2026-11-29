@@ -538,8 +538,9 @@ defmodule MWTClient.Sandbox.Policy do
             {:refuse, {:grant_off, grant}}
 
           # Like no other: nothing is similar to it, and no allowance
-          # settles its card (`settles?/3`).
-          Map.get(use, :over_limit, false) ->
+          # settles its card (`settles?/3`). So too every use of a grant
+          # that always asks, whatever allowance it was given.
+          Map.get(use, :over_limit, false) or Grant.always_asks?(grant) ->
             {:ask, grant, %{about | pattern: nil}}
 
           true ->

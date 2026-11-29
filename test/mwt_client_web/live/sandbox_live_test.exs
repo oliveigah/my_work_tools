@@ -687,12 +687,12 @@ defmodule MWTClientWeb.SandboxLiveTest do
     # What is on, by default: the built-in grants and GitHub, on for an
     # hour, first; none of the saved commands, which are off.
     assert has_element?(view, "#grant-status-on input[checked]")
-    assert has_element?(view, "#grant-status-on", "11")
+    assert has_element?(view, "#grant-status-on", "12")
     assert [first | _] = rows(view)
     assert first == "grant-row-#{grant.id}"
     assert length(rows(view)) == 10
     refute has_element?(view, "#grant-row-check-1")
-    assert has_element?(view, "#grants-pages-shown", "1–10 of 11")
+    assert has_element?(view, "#grants-pages-shown", "1–10 of 12")
 
     # Each row: its resource, and at most one tag of its own.
     assert has_element?(
@@ -705,10 +705,10 @@ defmodule MWTClientWeb.SandboxLiveTest do
 
     # Every grant, 10 a page.
     view |> form("#grant-filters", %{status: "all"}) |> render_change()
-    assert has_element?(view, "#grants-pages-shown", "1–10 of 32")
+    assert has_element?(view, "#grants-pages-shown", "1–10 of 33")
     assert length(rows(view)) == 10
     view |> element("#grants-page-4") |> render_click()
-    assert length(rows(view)) == 2
+    assert length(rows(view)) == 3
 
     # Searching starts again from the first page; every word counts.
     view |> form("#grant-filters", %{term: "CHECKS check-12", status: "all"}) |> render_change()
@@ -2154,18 +2154,30 @@ defmodule MWTClientWeb.SandboxLiveTest do
     end
 
     # Running, it is read through msb: this test has none, so it says so.
+    # With no OptMem on this machine there is nothing to review: the sync
+    # only copies the VM's memory out, at once.
     pid = GenServer.whereis(MWTClient.Vault.Store.via(Server, username))
     :sys.replace_state(pid, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
+    host? = Sandbox.snapshot(username).memory.host?
 
     for {path, button} <- pages do
       {:ok, view, _html} = live(conn, path)
+      refute has_element?(view, button <> "[disabled]")
+      label = if host?, do: "Sync with mine", else: "Sync to this machine"
+      assert has_element?(view, button, label)
+      view |> element(button) |> render_click()
 
-      if has_element?(view, button) do
-        refute has_element?(view, button <> "[disabled]")
-        view |> element(button) |> render_click()
+      if host? do
         assert has_element?(view, "#notices", "The VM's memory couldn't be read")
-        refute has_element?(view, "#memory-review")
+      else
+        assert has_element?(view, "#notices", "Syncing the VM's memory")
+
+        Enum.find_value(1..300, fn _ ->
+          Sandbox.snapshot(username).vm.busy == nil || (Process.sleep(10) && nil)
+        end)
       end
+
+      refute has_element?(view, "#memory-review")
     end
   end
 

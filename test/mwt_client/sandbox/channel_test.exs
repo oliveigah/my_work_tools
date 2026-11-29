@@ -156,11 +156,8 @@ defmodule MWTClient.Sandbox.ChannelTest do
           {"PATH", bin <> ":" <> System.get_env("PATH")},
           {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(username)},
           {"MWT_AGENT", "codex"},
-          {"MWT_THREAD", nil},
-          {"CLAUDE_CODE_SESSION_ID", nil},
-          {"CLAUDE_PID", nil},
-          {"CODEX_THREAD_ID", nil}
-        ] ++ env,
+          {"MWT_THREAD", nil}
+        ] ++ Enum.map(MWTClient.Sandbox.Agents.variables(), &{&1, nil}) ++ env,
       stderr_to_stdout: true
     )
   end
@@ -194,6 +191,69 @@ defmodule MWTClient.Sandbox.ChannelTest do
     # A rename wins over the titles Claude Code makes up; the folder is the
     # agent process's own, not the shell's.
     assert ask.thread == %{title: ~s(Fix the "push" flow), id: session, folder: File.cwd!()}
+  end
+
+  # Each agent MWT supports, told apart as `mwt` runs under it: by the name
+  # of a process above it, and its thread by the agent's own variable.
+  for agent <- MWTClient.Sandbox.Agents.all() do
+    @agent agent
+
+    test "an ask from #{agent.name()} names it by its process, and its thread by its variable",
+         %{username: username, bin: bin} do
+      github(username)
+      %{processes: [pattern | _], thread: variable} = @agent.identity()
+
+      # bash, under the name the agent's process has.
+      program = Path.join(bin, String.trim_trailing(pattern, "*"))
+      File.ln_s!(System.find_executable("bash"), program)
+      thread = "thread-of-#{@agent.id()}"
+
+      assert {_output, 2} =
+               System.cmd(
+                 program,
+                 [
+                   "-c",
+                   ~s(bash "$0" "$@"; exit $?),
+                   @cli,
+                   "request",
+                   "github",
+                   "--reason",
+                   "push",
+                   "--wait",
+                   "0"
+                 ],
+                 env:
+                   [
+                     {"PATH", bin <> ":" <> System.get_env("PATH")},
+                     {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(username)},
+                     {"MWT_AGENT", nil},
+                     {"MWT_THREAD", nil}
+                   ] ++
+                     Enum.map(MWTClient.Sandbox.Agents.variables(), &{&1, nil}) ++
+                     [{variable, thread}],
+                 stderr_to_stdout: true
+               )
+
+      ask = wait_for_ask(username)
+      assert ask.agent == @agent.id()
+      assert ask.thread.id == thread
+    end
+  end
+
+  test "an ask from Antigravity names its conversation, which keeps no title",
+       %{username: username} = context do
+    github(username)
+    conversation = "b8a2c843-555e-4e65-aca1-6e2efb8a39a9"
+
+    assert {_output, 2} =
+             mwt(context, ["request", "github", "--reason", "push", "--wait", "0"], [
+               {"MWT_AGENT", "antigravity"},
+               {"ANTIGRAVITY_CONVERSATION_ID", conversation}
+             ])
+
+    ask = wait_for_ask(username)
+    assert ask.agent == "antigravity"
+    assert %{title: nil, id: ^conversation} = ask.thread
   end
 
   test "an ask with no thread to name says so with nil, and MWT_THREAD names one",

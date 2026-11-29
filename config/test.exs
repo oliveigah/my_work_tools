@@ -31,12 +31,13 @@ config :mwt_client, MWTClient.Sandbox.Msb,
   runtime_dir: Path.join(System.tmp_dir!(), "mwt_client_test_msb_#{System.pid()}"),
   ssh_config: Path.join(System.tmp_dir!(), "mwt_client_test_no_ssh_config")
 
-# What stands in for an identity's VM and for Zed, which each test puts in
+# What stands in for an identity's VM, Zed and the browser, which each test puts in
 # place for the identity it signed in as (MWTClient.StandIns, in
 # test/support): tests that each have their own run at the same time. With
 # none, the VM isn't running, and Zed never opens.
 config :mwt_client, MWTClient.Sandbox.Projects, guest: &MWTClient.StandIns.guest/1
 config :mwt_client, MWTClient.Sandbox.Zed, open: &MWTClient.StandIns.open_zed/2
+config :mwt_client, MWTClient.Sandbox.Browser, open: &MWTClient.StandIns.open_browser/2
 
 # Stand-ins for the relay and msb connect to the VM's sockets from the
 # suite's own BEAM, or from programs it starts: that counts as the bubble,

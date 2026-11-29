@@ -1,0 +1,8 @@
+#!/bin/sh
+# MWT's xdg-open, which the VM's BROWSER names too: a program here that
+# opens a browser (a login, say) asks MWT, which asks the user to open the
+# URL in their browser, on their machine. Called with the URL, as both are.
+# It returns at once, reads nothing and prints nothing on stdout, which
+# may carry the protocol of the program that called it (an ACP agent's):
+# what it says goes to stderr. It opens http and https URLs only.
+exec "$(dirname -- "$0")/mwt" open "$@" </dev/null >&2

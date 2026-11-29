@@ -390,6 +390,7 @@ defmodule MWTClient.Sandbox.Server.State do
   def write_inbox(state) do
     Inbox.write(inbox_dir(state), state.grants, ca_pem(state),
       locked: locked_credentials(state),
+      optmem: MWTClient.Sandbox.Settings.optmem?(state.settings),
       way_of_working: state.settings.way_of_working,
       workspace: MWTClient.Sandbox.Server.ShareSync.root(state)
     )

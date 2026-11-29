@@ -424,11 +424,8 @@ defmodule MWTClient.Sandbox.MwtToolsTest do
           {"PATH", bin <> ":" <> System.get_env("PATH")},
           {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(username)},
           {"MWT_AGENT", "codex"},
-          {"MWT_THREAD", nil},
-          {"CLAUDE_CODE_SESSION_ID", nil},
-          {"CLAUDE_PID", nil},
-          {"CODEX_THREAD_ID", nil}
-        ] ++ env
+          {"MWT_THREAD", nil}
+        ] ++ Enum.map(MWTClient.Sandbox.Agents.variables(), &{&1, nil}) ++ env
     )
   end
 end

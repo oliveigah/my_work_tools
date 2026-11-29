@@ -34,6 +34,11 @@ defmodule MWTClient.Sandbox.Settings do
   at the cost of exposing more of this machine's KVM to it; off unless you
   turn it on, and it applies when the VM is recreated.
 
+  `optmem` gives agents in the VM a memory, OptMem: MWT's own copy of its
+  `memo` tool (`MWTClient.Sandbox.Memory.vm_memo/0`), and how to keep it
+  in their instructions. On unless you turn it off; either way it reaches
+  agents at the VM's next start, and turning it off removes nothing the
+  VM noted.
   `timeline_recording` is the live default for slot timelines.
   `timeline_overrides` keeps explicit choices by agent thread ID.
 
@@ -67,6 +72,7 @@ defmodule MWTClient.Sandbox.Settings do
             hold_seconds: 180,
             log_body_kib: 64,
             nested_virt: false,
+            optmem: true,
             timeline_recording: false,
             timeline_overrides: %{},
             way_of_working: "",
@@ -88,6 +94,7 @@ defmodule MWTClient.Sandbox.Settings do
           hold_seconds: pos_integer(),
           log_body_kib: non_neg_integer(),
           nested_virt: boolean(),
+          optmem: boolean(),
           timeline_recording: boolean(),
           timeline_overrides: %{String.t() => boolean()},
           way_of_working: String.t(),
@@ -118,6 +125,7 @@ defmodule MWTClient.Sandbox.Settings do
       {:cache_gib, attrs["cache_gib"], &cast_int(&1, 1, 4_096)},
       {:work_gib, attrs["work_gib"], &cast_int(&1, 1, 4_096)},
       {:nested_virt, attrs["nested_virt"], &cast_boolean/1},
+      {:optmem, attrs["optmem"], &cast_boolean/1},
       {:timeline_recording, attrs["timeline_recording"], &cast_boolean/1},
       {:way_of_working, attrs["way_of_working"], &cast_way_of_working/1},
       {:image_layer, attrs["image_layer"], &cast_layer/1},
@@ -140,6 +148,10 @@ defmodule MWTClient.Sandbox.Settings do
 
     if errors == %{}, do: {:ok, struct!(settings, changes)}, else: {:error, errors}
   end
+
+  @doc "Whether agents in the VM keep a memory with OptMem: on unless you turned it off."
+  @spec optmem?(t() | map()) :: boolean()
+  def optmem?(settings), do: Map.get(settings, :optmem, true)
 
   @doc "The explicit recording choice for a thread, or `:default`."
   def timeline_override(settings, thread),

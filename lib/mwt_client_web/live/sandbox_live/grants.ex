@@ -978,6 +978,9 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   def summary(%Grant{kind: :mwt, tools: :workspace}),
     do: "the workspace's from-vm, copied into ~/mwt-vm/from-vm here"
 
+  def summary(%Grant{kind: :mwt, tools: :browser}),
+    do: "BROWSER, xdg-open and mwt open, in your browser here  ·  every open asks"
+
   def summary(%Grant{kind: :agent_commands}), do: "mwt run -- COMMAND  ·  every run asks"
 
   def summary(%Grant{kind: :request} = grant),
@@ -1572,6 +1575,9 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   defp use_words(%Grant{kind: :agent_commands}),
     do: "Agents send a command they wrote with mwt run; you read and approve every run."
 
+  defp use_words(%Grant{kind: :mwt, tools: :browser}),
+    do: "Programs in the VM open a page as they would a browser; you approve every open."
+
   defp use_words(%Grant{kind: :mwt}),
     do: "Agents call MWT's tools; MWT carries each call out itself."
 
@@ -2034,6 +2040,25 @@ defmodule MWTClientWeb.SandboxLive.Grants do
     """
   end
 
+  defp delivery(%{grant: %Grant{kind: :mwt, tools: :browser}} = assigns) do
+    ~H"""
+    <dl class="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
+      <dt class="text-muted">In the VM</dt>
+      <dd id="grant-browser-hooks" class="text-[11px] text-ink">
+        <code class="font-mono">BROWSER</code>
+        and <code class="font-mono">xdg-open</code>
+        lead to <code class="font-mono">mwt open</code>, so a program that opens a browser asks you, whether an agent started it or it does so itself, as a login does. Only http and https pages, never one on loopback, which here would be your own programs.
+      </dd>
+      <dt class="text-muted">Here</dt>
+      <dd class="text-[11px] text-ink">
+        Each open waits for you, always, and opens in your browser once you allow it. A login that comes back to
+        <code class="font-mono">127.0.0.1:PORT</code>
+        finds MWT listening there for it, at most 10 minutes: MWT passes only the address your browser is sent to into the VM, never its cookies, and shows you its own page.
+      </dd>
+    </dl>
+    """
+  end
+
   defp delivery(%{grant: %Grant{kind: :mwt}} = assigns) do
     ~H"""
     <dl class="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
@@ -2052,7 +2077,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       </dd>
       <dt class="text-muted">In the VM</dt>
       <dd class="text-[11px] text-ink">
-        <span class="font-mono">mwt mcp</span>, an MCP server set up for Claude Code and Codex at every boot. Nothing in the VM holds a token for it.
+        <span class="font-mono">mwt mcp</span>, an MCP server set up for Claude Code, Codex and Antigravity at every boot. Nothing in the VM holds a token for it.
       </dd>
     </dl>
     """

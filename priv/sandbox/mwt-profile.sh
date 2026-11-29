@@ -20,5 +20,10 @@ export PATH
 export ZED_FILE_WATCHER_MODE=poll
 export ZED_FILE_WATCHER_POLL_MS=5000
 
+# A program that opens a browser (a login, say) asks MWT, which asks the
+# user to open the URL on their machine: BROWSER and xdg-open, MWT's in
+# /mnt/mwt/bin, both lead to `mwt open`.
+export BROWSER=/mnt/mwt/bin/xdg-open
+
 # Credentials are supplied only by `mwt exec CREDENTIAL -- COMMAND`. Exporting
 # them here would also make editors and public downloaders authenticate.

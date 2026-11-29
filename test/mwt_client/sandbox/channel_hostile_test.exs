@@ -117,6 +117,7 @@ defmodule MWTClient.Sandbox.ChannelHostileTest do
          "timeout" => 10,
          "reason" => "r"
        })},
+      {"open", Map.put(me, "url", "https://login.example/?redirect_uri=http://127.0.0.1:9/")},
       {"request",
        Map.merge(me, %{"grant" => "internet", "need" => "", "reason" => "r", "minutes" => 10})},
       {"request", Map.merge(me, %{"need" => "a database", "reason" => "r", "minutes" => 10})},

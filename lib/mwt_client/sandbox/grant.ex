@@ -287,6 +287,7 @@ defmodule MWTClient.Sandbox.Grant do
             | :git_handoff
             | :share_sync
             | :workspace
+            | :browser
             | nil,
           proposal: proposal() | nil,
           source: source(),
@@ -528,20 +529,24 @@ defmodule MWTClient.Sandbox.Grant do
   @spec starts(t()) :: [start()]
   def starts(%__MODULE__{proposal: %{reviewed_at: nil}}), do: [:off]
   def starts(%__MODULE__{kind: :agent_commands}), do: [:off, :on]
+  def starts(%__MODULE__{kind: :mwt, tools: :browser}), do: [:off, :on]
   def starts(%__MODULE__{}), do: [:off, :on, :auto]
 
   @doc """
   Whether every use of a grant waits for you, whatever is set: Commands
-  agents write. A command the agent wrote can do anything you can, and
-  MWT sees nothing of it once it runs, so nothing lets one through
-  unasked: no start setting, no auto-approve, no allowance.
+  agents write, and Browser: open URLs. A command the agent wrote can do
+  anything you can, and MWT sees nothing of it once it runs; a page
+  opened in your browser acts with every login it holds. So nothing lets
+  one through unasked: no start setting, no auto-approve, no allowance.
 
       iex> alias MWTClient.Sandbox.Grant
       iex> {Grant.always_asks?(Grant.agent_commands()), Grant.always_asks?(Grant.internet())}
       {true, false}
   """
   @spec always_asks?(t()) :: boolean()
-  def always_asks?(%__MODULE__{kind: kind}), do: kind == :agent_commands
+  def always_asks?(%__MODULE__{kind: :agent_commands}), do: true
+  def always_asks?(%__MODULE__{kind: :mwt, tools: :browser}), do: true
+  def always_asks?(%__MODULE__{}), do: false
 
   @doc """
   How an agent calls an action, without the reason: its id, then each
@@ -648,6 +653,16 @@ defmodule MWTClient.Sandbox.Grant do
         "Lets the workspace's from-vm folder, which agents write in the VM, be copied into ~/mwt-vm/from-vm on this machine, " <>
           "read-only here, at each sync of your shared folders. Only files and folders, nothing executable, no name starting with a dot, " <>
           "at most 1 GiB. Off, nothing of the VM comes here; what came already stays."
+    },
+    %{
+      tools: :browser,
+      id: "browser",
+      name: "Browser: open URLs",
+      start: :on,
+      purpose:
+        "Lets programs in the VM ask to open a page in your browser on this machine, as a login does, whether an agent " <>
+          "or the program itself asks. Every open waits for you. A login's way back reaches only the program in the VM " <>
+          "that asked: its address, never your browser's cookies."
     }
   ]
 
@@ -660,7 +675,9 @@ defmodule MWTClient.Sandbox.Grant do
   auto-approved; landing is never a grant, it is yours. And syncing your
   shared folders' copies, auto-approved too, and copying the workspace's
   `from-vm/` onto this machine (`MWTClient.Sandbox.CopyBack`), the one
-  way the VM writes onto your disk without a handoff you land.
+  way the VM writes onto your disk without a handoff you land. And
+  opening a page in your browser here (`MWTClient.Sandbox.Browser`), on
+  and asking each time, always (`always_asks?/1`).
   """
   @spec mwt_tools() :: [t()]
   def mwt_tools do

@@ -49,7 +49,8 @@ defmodule MWTClient.Sandbox.MwtTools do
             | :git_fetch_remote
             | :git_handoff
             | :share_sync
-            | :workspace,
+            | :workspace
+            | :browser,
           required(:tool) => String.t(),
           optional(:kind) => :note | :diagram | :card | :http | nil,
           optional(:id) => String.t() | nil,
@@ -58,7 +59,8 @@ defmodule MWTClient.Sandbox.MwtTools do
           optional(:to) => map() | nil,
           optional(:bytes) => non_neg_integer(),
           optional(:args) => map(),
-          optional(:apply) => (-> term()),
+          optional(:apply) => (-> term()) | (String.t() -> term()),
+          optional(:page) => MWTClient.Sandbox.Browser.t(),
           optional(:claims) => map()
         }
 
@@ -133,6 +135,34 @@ defmodule MWTClient.Sandbox.MwtTools do
     :exit, _reason -> {:error, "MWT is locked or closing. Nothing changed."}
   end
 
+  @doc """
+  Asks for one use and returns at once, for a program that can't wait for
+  you: `mwt open`, which the VM's `BROWSER` and `xdg-open` run. Once you
+  allow it, `apply` runs here, given the ask's id, and what it returns is
+  kept for `mwt wait`. The very same call sent again while the first
+  waits joins its card, and runs once.
+  """
+  @spec ask(String.t(), use()) :: {:ask, String.t()} | {:error, String.t()}
+  def ask(username, %{apply: apply} = use) when is_function(apply, 1) do
+    case Server.call(username, {:tool, Map.delete(use, :apply)}) do
+      {:ask, id} ->
+        # Only the first: a retry joined its card, which counts it.
+        with {:pending, %Approval{retries: 0}} <- Server.call(username, {:await, id, 0}),
+             do: later(username, id, fn -> apply.(id) end)
+
+        {:ask, id}
+
+      :ok ->
+        {:error,
+         "MWT let this through without asking, which it never does for it. Tell the user."}
+
+      {:error, message} ->
+        {:error, message}
+    end
+  catch
+    :exit, _reason -> {:error, "MWT is locked or closing. Nothing changed."}
+  end
+
   # Allowed after the agent stopped waiting: made here, as it was sent, and
   # how it went kept on the ask for `mwt wait`.
   defp later(username, id, apply) do
@@ -159,6 +189,8 @@ defmodule MWTClient.Sandbox.MwtTools do
   defp outcome({:ok, %{"isError" => true, "content" => [%{"text" => text} | _]}}),
     do: {:error, text}
 
+  defp outcome({:done, text}), do: {:ok, text}
+  defp outcome({:failed, text}), do: {:error, text}
   defp outcome(_other), do: {:error, "It could not be made."}
 
   defp made(%{version: version}), do: "Made: it is version #{version} now."
@@ -198,6 +230,27 @@ defmodule MWTClient.Sandbox.MwtTools do
 
   def about(%{grant: :workspace}),
     do: %{title: "Copy the workspace's from-vm onto your machine", pattern: "copy back"}
+
+  # Nothing is like another open: its grant always asks, and the card
+  # shows the whole URL, with where a login comes back.
+  def about(%{grant: :browser, page: page}),
+    do: %{
+      title: "Open #{page.site} in your browser",
+      pattern: "open " <> page.url,
+      facts:
+        [{"URL", page.url}] ++
+          case page.callback do
+            nil ->
+              []
+
+            %{port: port} ->
+              [
+                {"Comes back",
+                 "to port #{port} in the VM, where the program that asked listens: MWT passes on only " <>
+                   "the address your browser is sent to, never its cookies, and shows you its own page"}
+              ]
+          end
+    }
 
   @doc """
   What an event about a call says when its line opens
@@ -240,6 +293,7 @@ defmodule MWTClient.Sandbox.MwtTools do
   defp grant_words(:git_handoff), do: "handing work off"
   defp grant_words(:share_sync), do: "syncing shared folders"
   defp grant_words(:workspace), do: "copying the workspace back"
+  defp grant_words(:browser), do: "opening a page in your browser"
   defp grant_words(_other), do: nil
 
   # Each argument as text: words as they are, anything else as JSON.
@@ -304,6 +358,7 @@ defmodule MWTClient.Sandbox.MwtTools do
   end
 
   def words(%{grant: :create, bytes: bytes}), do: "#{max(div(bytes, 1024), 1)} KB"
+  def words(%{grant: :browser, page: %{callback: %{}}}), do: "a login, which comes back to the VM"
   def words(_use), do: nil
 
   defp noun(:note), do: "note"

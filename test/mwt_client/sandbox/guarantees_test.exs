@@ -640,11 +640,14 @@ defmodule MWTClient.Sandbox.GuaranteesTest do
                  Path.join([:code.priv_dir(:mwt_client), "sandbox", "handoff-command.md"])
                )
 
+      assert File.read!(Path.join(inbox, "handoff-skill.md")) ==
+               MWTClient.Sandbox.Instructions.handoff_skill()
+
       assert Bitwise.band(File.stat!(Path.join(inbox, "bin/mwt-boot")).mode, 0o111) != 0
 
-      if memo = MWTClient.Sandbox.Memory.host_memo() do
-        assert File.read!(Path.join(inbox, "bin/memo")) == File.read!(memo)
-      end
+      # MWT's own OptMem, never this machine's.
+      assert File.read!(Path.join(inbox, "bin/memo")) ==
+               File.read!(MWTClient.Sandbox.Memory.vm_memo())
     end
 
     test "nothing in MWT writes the agents' files or the memo tool on the host side" do

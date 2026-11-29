@@ -874,6 +874,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         />
         <.host_feature host={@host} form={@form} errors={@errors} />
         <.way_of_working_feature form={@form} error={@errors[:way_of_working]} />
+        <.optmem_feature form={@form} error={@errors[:optmem]} />
 
         <div class="flex flex-wrap items-center justify-end gap-3 px-4 py-3">
           <p
@@ -914,6 +915,45 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         }
       }
     </script>
+    """
+  end
+
+  attr :form, :any, required: true
+  attr :error, :string, default: nil
+
+  # Agents' memory, OptMem: MWT's own copy, at the commit it pins.
+  defp optmem_feature(assigns) do
+    pin = MWTClient.Sandbox.Memory.pin()
+
+    assigns =
+      assign(assigns,
+        commit_url: "#{pin["REPOSITORY"]}/commit/#{pin["REVISION"]}",
+        commit: String.slice(pin["REVISION"], 0, 7)
+      )
+
+    ~H"""
+    <.feature_row id="settings-optmem" title="Agent memory: OptMem" effect="From the VM's next start">
+      <:controls>
+        <.input
+          id="optmem"
+          field={@form[:optmem]}
+          type="select"
+          aria-labelledby="settings-optmem-label"
+          options={[{"Off", "false"}, {"On", "true"}]}
+          class={[input_classes(), "w-24"]}
+          errors={List.wrap(@error)}
+        />
+      </:controls>
+      <p id="settings-optmem-text" class="text-[11px] leading-4 text-muted">
+        Agents keep a memory with <code class="font-mono text-ink">~/.optmem/memo</code>, MWT's own copy of OptMem at <a
+          id="settings-optmem-commit"
+          href={@commit_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-mono text-accent hover:underline"
+        >{@commit}</a>, whatever this machine has. Off, the VM gets no memo and agents aren't told of it; what they noted stays.
+      </p>
+    </.feature_row>
     """
   end
 
@@ -1008,7 +1048,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
     ~H"""
     <.card id="settings-vm-memory" title="The VM's memory">
       <:help>
-        The VM has its own OptMem, at /root/.optmem, on a disk of its own: nothing of it is on this machine, and recreating the VM keeps it. Syncing, while the VM runs, shows what it noted since the last sync: what you tick joins your memory, then yours is copied into the VM, replacing what it remembers there (moved aside in the VM, not deleted). The copy holds every memory you have, work ones included.
+        The VM has its own OptMem, at /root/.optmem, on a disk of its own, and recreating the VM keeps it. Syncing, while the VM runs, copies it to ~/mwt-vm/from-vm/optmem on this machine (while Workspace: write to your machine is on). With OptMem here, it also shows what the VM noted since the last sync: what you tick joins your memory, then yours is copied into the VM, replacing what it remembers there (moved aside in the VM, not deleted). The copy holds every memory you have, work ones included.
       </:help>
       <%= if @memory.host? do %>
         <p id="vm-memory-state" class="text-xs leading-5 text-muted">
@@ -1022,12 +1062,15 @@ defmodule MWTClientWeb.SandboxLive.Settings do
           <% end %>
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
-          <.memory_sync_button id="vm-memory-sync" vm={@vm} />
+          <.memory_sync_button id="vm-memory-sync" vm={@vm} host={true} />
         </div>
       <% else %>
-        <p class="text-xs leading-5 text-muted">
-          OptMem isn't installed on this machine (~/.optmem/memo), so the VM's memory can't be set up or compared with yours.
+        <p id="vm-memory-state" class="text-xs leading-5 text-muted">
+          OptMem isn't installed on this machine (~/.optmem/memo). The VM keeps its own memory all the same, with MWT's copy of OptMem: syncing copies it to ~/mwt-vm/from-vm/optmem, and nothing of yours goes in.
         </p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <.memory_sync_button id="vm-memory-sync" vm={@vm} host={false} />
+        </div>
       <% end %>
     </.card>
     """

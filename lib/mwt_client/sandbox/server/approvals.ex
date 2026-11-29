@@ -182,11 +182,12 @@ defmodule MWTClient.Sandbox.Server.Approvals do
       :allow_once ->
         true
 
-      # Nothing is similar to a use MWT couldn't describe (no pattern).
+      # Nothing is similar to a use MWT couldn't describe (no pattern), and
+      # nothing is allowed for a while on a grant that always asks.
       {:allow, scope, duration} ->
         (scope == :all or (scope == :similar and approval.pattern != nil) or
            (scope == :ids and MWTClient.Sandbox.Allowance.widen(approval.pattern) != nil)) and
-          duration?(duration, :grant)
+          duration?(duration, :grant) and not always_asks?(state, approval)
 
       # Only some of the card's grants, those you left ticked.
       {:allow, scope, duration, ids} ->
@@ -206,6 +207,13 @@ defmodule MWTClient.Sandbox.Server.Approvals do
       _other ->
         false
     end
+  end
+
+  defp always_asks?(state, approval) do
+    Enum.any?(
+      state.grants,
+      &(&1.id in Approval.grant_ids(approval) and Grant.always_asks?(&1))
+    )
   end
 
   # Turning it on from its card waits for what its page or its resource

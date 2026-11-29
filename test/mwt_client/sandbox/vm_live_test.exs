@@ -548,14 +548,27 @@ defmodule MWTClient.Sandbox.VMLiveTest do
              """)
 
     assert {:ok, ""} = Msb.run(username, ["exec", name, "--", "/mnt/mwt/bin/mwt-boot"], 60)
-    assert {:ok, block} = exec.("head -1 /root/.claude/CLAUDE.md; head -1 /root/.codex/AGENTS.md")
-    assert block =~ ~r/\A<!-- mwt:begin.*\n<!-- mwt:begin/
+
+    assert {:ok, block} =
+             exec.(
+               "head -1 /root/.claude/CLAUDE.md; head -1 /root/.codex/AGENTS.md; head -1 /root/.gemini/GEMINI.md"
+             )
+
+    assert block =~ ~r/\A<!-- mwt:begin.*\n<!-- mwt:begin.*\n<!-- mwt:begin/
+
+    assert {:ok, "ok\n"} =
+             exec.(
+               "grep -q '/mnt/mwt/bin/mwt' /root/.gemini/config/mcp_config.json && " <>
+                 "test -s /root/.gemini/config/skills/handoff/SKILL.md && echo ok"
+             )
 
     ## The VM's memory: its own disk, reached through the VM
 
-    if Memory.host_memo() do
-      assert {:ok, "ok\n"} = exec.("test -x /root/.optmem/memo && echo ok")
-    end
+    # MWT's own OptMem, whatever this machine has.
+    assert {:ok, "ok\n"} =
+             exec.(
+               "cmp -s /root/.optmem/memo /mnt/mwt/bin/memo && test -x /root/.optmem/memo && echo ok"
+             )
 
     # A VM made before 2026-11-16 kept it in a folder here: it moves onto
     # the disk, once, and the folder is kept aside.
@@ -942,7 +955,7 @@ defmodule MWTClient.Sandbox.VMLiveTest do
       end)
 
       assert {:ok, %{size: size}} = Sandbox.vm_memories(username)
-      assert :ok = Sandbox.seed_memory(username, size)
+      assert :ok = Sandbox.sync_memory(username, size)
       wait_vm(username, :running)
       assert %{seed_count: 1, reviewed: 1} = Sandbox.snapshot(username).memory
       assert {:ok, %{entries: [], upto: 1}} = Sandbox.vm_memories(username)

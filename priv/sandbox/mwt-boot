@@ -7,20 +7,25 @@
 # before this script runs, and this script, running in the VM, copies the
 # parts that tools expect elsewhere:
 #
-#   - MWT's instructions for agents, as a block between two markers at the
-#     top of ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md. The rest of each
-#     file is left alone;
-#   - the /handoff command, which you type in an agent's thread to have it
-#     hand off its work: ~/.claude/commands/handoff.md for Claude Code and
-#     ~/.codex/prompts/handoff.md for Codex, the same file, MWT's own (each
-#     boot puts it back as MWT has it);
-#   - MWT's own tools over MCP (notes, diagrams, flash cards, HTTP samples):
-#     `mwt mcp`, registered as the stdio server `mwt` with Codex, in
-#     ~/.codex/config.toml, and with Claude Code, through its own command
-#     (claude mcp add-json, user scope). One there already, MWT's or one you
-#     changed, is left as it is;
-#   - the memo tool, onto the VM's memory disk (/root/.optmem), with an
-#     empty memory when there is none;
+#   - each agent's parts, the same for every agent MWT supports, from the
+#     steps in agents.manifest, a line each (MWTClient.Sandbox.Agents
+#     writes them; nothing here knows any agent):
+#       block FILE         MWT's instructions as a block between two markers
+#                          at the top of FILE; the rest of it is left alone;
+#       copy SOURCE FILE   SOURCE, put back as MWT has it: /handoff, as a
+#                          command or as a skill;
+#       retire FILE SOURCE FILE gone while it still holds SOURCE: what an
+#                          older MWT put there, never once you changed it;
+#       mcp-toml FILE, mcp-json FILE, mcp-claude
+#                          MWT's own tools over MCP (notes, diagrams, flash
+#                          cards, HTTP samples), `mwt mcp`, as the stdio
+#                          server `mwt`: in a TOML or a JSON file, or
+#                          through Claude Code's own command (claude mcp
+#                          add-json, user scope). One there already, MWT's
+#                          or one you changed, is left as it is;
+#   - the memo tool, MWT's own copy of OptMem, onto the VM's memory disk
+#     (/root/.optmem), with an empty memory when there is none, while the
+#     OptMem feature is on (off, MWT sends none);
 #   - which VM this is, when MWT names it: `mwt-boot ID CREATED IMAGE NAME`
 #     writes /etc/mwt-vm, which `mwt vm` sends MWT to compare with the VM it
 #     runs, and a line every interactive login shell prints with the answer;
@@ -47,7 +52,7 @@
 set -u
 inbox=${MWT_INBOX:-/mnt/mwt}
 block=$inbox/agents-block.md
-handoff=$inbox/handoff-command.md
+manifest=$inbox/agents.manifest
 begin='<!-- mwt:begin'
 finish='<!-- mwt:end -->'
 
@@ -115,40 +120,92 @@ PROFILE
     { echo "mwt-boot: could not write $etc/profile.d/mwt-vm.sh" >&2; status=1; }
 fi
 
-if [ -r "$block" ]; then
-  for file in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
-    put_block "$file" || { echo "mwt-boot: could not write $file" >&2; status=1; }
-  done
-fi
+put_copy() {
+  mkdir -p "$(dirname "$2")" &&
+    cp "$1" "$2.new" &&
+    mv "$2.new" "$2" || { echo "mwt-boot: could not write $2" >&2; status=1; }
+}
 
-if [ -r "$handoff" ]; then
-  for file in "$HOME/.claude/commands/handoff.md" "$HOME/.codex/prompts/handoff.md"; do
-    mkdir -p "$(dirname "$file")" &&
-      cp "$handoff" "$file.new" &&
-      mv "$file.new" "$file" || { echo "mwt-boot: could not write $file" >&2; status=1; }
-  done
-fi
+retire() {
+  [ -f "$1" ] && [ -r "$2" ] && cmp -s "$1" "$2" || return 0
+  rm -f "$1" || { echo "mwt-boot: could not remove $1" >&2; status=1; return 0; }
+  # Its folder too, once nothing else is in it.
+  rmdir "$(dirname "$1")" 2>/dev/null
+  return 0
+}
 
-if [ -x "$inbox/bin/mwt" ]; then
-  codex_config=$HOME/.codex/config.toml
-  if ! grep -qs '^\[mcp_servers\.mwt\]' "$codex_config"; then
-    mkdir -p "$(dirname "$codex_config")" && {
-      [ -s "$codex_config" ] && echo
-      echo "# MWT's own tools (notes, diagrams, flash cards, HTTP samples), from its boot script."
-      echo '[mcp_servers.mwt]'
-      printf 'command = "%s"\n' "$inbox/bin/mwt"
-      echo 'args = ["mcp"]'
-    } >> "$codex_config" || { echo "mwt-boot: could not write $codex_config" >&2; status=1; }
-  fi
+mcp_toml() {
+  grep -qs '^\[mcp_servers\.mwt\]' "$1" && return 0
+  mkdir -p "$(dirname "$1")" && {
+    [ -s "$1" ] && echo
+    echo "# MWT's own tools (notes, diagrams, flash cards, HTTP samples), from its boot script."
+    echo '[mcp_servers.mwt]'
+    printf 'command = "%s"\n' "$inbox/bin/mwt"
+    echo 'args = ["mcp"]'
+  } >> "$1" || { echo "mwt-boot: could not write $1" >&2; status=1; }
+}
 
-  if [ -z "${MWT_INBOX:-}" ] && command -v claude >/dev/null 2>&1; then
-    said=$(timeout 60 claude mcp add-json --scope user mwt \
-      "{\"type\":\"stdio\",\"command\":\"$inbox/bin/mwt\",\"args\":[\"mcp\"]}" 2>&1)
-    case $said in
-      *Added* | *"already exists"*) ;;
-      *) echo "mwt-boot: could not add MWT's tools to Claude Code: $said" >&2 ;;
+# Made when there is none, and `mwt` added to one without it. A file Python
+# can't read as a JSON object is left as it is, with a word on stderr.
+mcp_json() {
+  mkdir -p "$(dirname "$1")" && python3 -I - "$1" "$inbox/bin/mwt" <<'PYTHON' ||
+import json, os, sys
+
+path, command = sys.argv[1:]
+try:
+    with open(path) as f:
+        text = f.read()
+except FileNotFoundError:
+    text = ""
+try:
+    config = json.loads(text) if text.strip() else {}
+except ValueError as error:
+    sys.exit(f"{error}; left as it is")
+if not isinstance(config, dict):
+    sys.exit("not a JSON object; left as it is")
+# Servers under mcpServers, or the file's own keys, as Antigravity reads them.
+servers = config.get("mcpServers", config) if config else config.setdefault("mcpServers", {})
+if not isinstance(servers, dict):
+    sys.exit("its mcpServers isn't a JSON object; left as it is")
+if "mwt" not in servers:
+    servers["mwt"] = {"command": command, "args": ["mcp"]}
+    partial = path + ".mwt-partial"
+    with open(partial, "w") as f:
+        json.dump(config, f, indent=2)
+        f.write("\n")
+    os.replace(partial, path)
+PYTHON
+    { echo "mwt-boot: could not add MWT's tools to $1" >&2; status=1; }
+}
+
+mcp_claude() {
+  [ -z "${MWT_INBOX:-}" ] && command -v claude >/dev/null 2>&1 || return 0
+  said=$(timeout 60 claude mcp add-json --scope user mwt \
+    "{\"type\":\"stdio\",\"command\":\"$inbox/bin/mwt\",\"args\":[\"mcp\"]}" </dev/null 2>&1)
+  case $said in
+    *Added* | *"already exists"*) ;;
+    *) echo "mwt-boot: could not add MWT's tools to Claude Code: $said" >&2 ;;
+  esac
+}
+
+# Each agent's parts, a step a line. The steps come on their own descriptor:
+# what a step runs may read its standard input.
+if [ -r "$manifest" ]; then
+  tab=$(printf '\t')
+  while IFS=$tab read -r step first second <&3; do
+    case $step in
+      '' | '#'*) ;;
+      block)
+        [ -r "$block" ] && { put_block "$HOME/$first" || { echo "mwt-boot: could not write $HOME/$first" >&2; status=1; }; }
+        ;;
+      copy) [ -r "$inbox/$first" ] && put_copy "$inbox/$first" "$HOME/$second" ;;
+      retire) retire "$HOME/$first" "$inbox/$second" ;;
+      mcp-toml) [ -x "$inbox/bin/mwt" ] && mcp_toml "$HOME/$first" ;;
+      mcp-json) [ -x "$inbox/bin/mwt" ] && mcp_json "$HOME/$first" ;;
+      mcp-claude) [ -x "$inbox/bin/mwt" ] && mcp_claude ;;
+      *) echo "mwt-boot: no step $step, in $manifest" >&2; status=1 ;;
     esac
-  fi
+  done 3<"$manifest"
 fi
 
 if [ -x "$inbox/bin/memo" ]; then

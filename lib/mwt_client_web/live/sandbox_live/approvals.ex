@@ -497,7 +497,8 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
   attr :every, :string, required: true, doc: "what every use of the grant is, in words"
 
   # A use's choices: once, for a while (uses like it, or every use of the
-  # grant), deny, or deny and turn the grant off.
+  # grant), deny, or deny and turn the grant off. Nothing for a while on a
+  # grant that always asks (Browser: open URLs).
   defp use_choices(assigns) do
     ~H"""
     <button
@@ -512,7 +513,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
     </button>
 
     <details
-      :if={@similar || (@grant && is_nil(@approval.host_entry))}
+      :if={not always_asks?(@grant) and (@similar || (@grant && is_nil(@approval.host_entry)))}
       id={"allow-more-#{@approval.id}"}
       class="group relative"
     >
@@ -1046,6 +1047,11 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
     do: "/tools/flashcards/cards?id=#{id}"
 
   defp tool_path(_tool), do: nil
+
+  defp always_asks?(%MWTClient.Sandbox.Grant{} = grant),
+    do: MWTClient.Sandbox.Grant.always_asks?(grant)
+
+  defp always_asks?(_grant), do: false
 
   defp noun(:note), do: "note"
   defp noun(:diagram), do: "diagram"

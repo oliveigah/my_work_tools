@@ -645,12 +645,15 @@ defmodule MWTClientWeb.SandboxLive.Overview do
           <% end %>
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
-          <.memory_sync_button id="overview-memory-sync" vm={@vm} />
+          <.memory_sync_button id="overview-memory-sync" vm={@vm} host={true} />
         </div>
       <% else %>
         <p id="overview-memory-state" class="text-xs leading-5 text-muted">
-          OptMem isn't installed on this machine.
+          OptMem isn't installed on this machine: syncing copies the VM's memory to ~/mwt-vm/from-vm/optmem.
         </p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <.memory_sync_button id="overview-memory-sync" vm={@vm} host={false} />
+        </div>
       <% end %>
     </.card>
     """

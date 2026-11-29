@@ -1,7 +1,7 @@
 defmodule MWTClient.Sandbox.InstructionsTest do
   use ExUnit.Case, async: true
 
-  alias MWTClient.Sandbox.{Allowance, Grant, Instructions, Param, Settings}
+  alias MWTClient.Sandbox.{Agents, Allowance, Grant, Instructions, Param, Settings}
 
   doctest Instructions
 
@@ -28,6 +28,7 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       File.mkdir_p!(inbox)
       File.mkdir_p!(home)
       File.write!(Path.join(inbox, "agents-block.md"), Instructions.block())
+      File.write!(Path.join(inbox, "agents.manifest"), Agents.manifest())
 
       etc = Path.join(base, "etc")
       File.mkdir_p!(etc)
@@ -153,25 +154,100 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       refute File.exists?(Path.join(etc, "profile.d/mwt-vm.sh"))
     end
 
-    test "Claude Code and Codex both get the block in Home", %{home: home, boot: boot} do
+    test "every agent gets the block in the file it loads in every session", %{
+      home: home,
+      boot: boot
+    } do
       File.mkdir_p!(Path.join(home, ".codex"))
       File.write!(Path.join(home, ".codex/AGENTS.md"), "Prefer small commits.\n")
 
       assert {"", 0} = boot.()
 
-      claude = File.read!(Path.join(home, ".claude/CLAUDE.md"))
-      codex = File.read!(Path.join(home, ".codex/AGENTS.md"))
-      assert claude == Instructions.block()
-      assert codex == Instructions.block() <> "\nPrefer small commits.\n"
+      for agent <- Agents.all() do
+        written = File.read!(Path.join(home, agent.instructions()))
+        assert String.starts_with?(written, Instructions.block()), agent.name()
+        # OptMem's rules come with it, for each agent alike.
+        assert written =~ "~/.optmem/memo wake", agent.name()
+      end
+
+      assert File.read!(Path.join(home, ".codex/AGENTS.md")) ==
+               Instructions.block() <> "\nPrefer small commits.\n"
+
+      assert Instructions.home_files() == Agents.instruction_files()
     end
 
-    test "MWT's tools are registered with Codex once, and one there already is left as it is",
+    test "/handoff reaches every agent where it takes it, put back at every boot", %{
+      inbox: inbox,
+      home: home,
+      boot: boot
+    } do
+      command =
+        File.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", "handoff-command.md"]))
+
+      File.write!(Path.join(inbox, "handoff-command.md"), command)
+      File.write!(Path.join(inbox, "handoff-skill.md"), Instructions.handoff_skill())
+
+      assert {"", 0} = boot.()
+
+      for agent <- Agents.all() do
+        {form, path} = agent.handoff()
+        file = Path.join(home, path)
+        made = if form == :command, do: command, else: Instructions.handoff_skill()
+        assert File.read!(file) == made, agent.name()
+
+        File.write!(file, "changed in the VM\n")
+        assert {"", 0} = boot.()
+        assert File.read!(file) == made, agent.name()
+      end
+
+      # A command's front matter gives its description, and the words typed
+      # after /handoff go where $ARGUMENTS is.
+      assert command =~ ~r/\A---\ndescription: .+\nargument-hint: .+\n---\n/
+      assert command =~ "mwt help handoff" and command =~ "$ARGUMENTS"
+    end
+
+    test "/handoff as a skill: the command's steps, under a skill's name and when to use it" do
+      skill = Instructions.handoff_skill()
+
+      assert skill =~
+               ~r"\A---\nname: handoff\ndescription: Hand off this task's work to the user now, through MWT\. .*/handoff.*\$handoff.*\n---\n"
+
+      # The user's notes come in their message: no skill fills $ARGUMENTS.
+      refute skill =~ "$ARGUMENTS"
+      assert skill =~ "mwt help handoff" and skill =~ "what they wrote after /handoff"
+    end
+
+    test "what an older MWT put there goes while it is MWT's, and stays once changed", %{
+      inbox: inbox,
+      home: home,
+      boot: boot
+    } do
+      command =
+        File.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", "handoff-command.md"]))
+
+      File.write!(Path.join(inbox, "handoff-command.md"), command)
+
+      # Codex's /handoff was a custom prompt, which Zed never lists.
+      assert [{prompt, :command}] = Agents.Codex.retired()
+      file = Path.join(home, prompt)
+      File.mkdir_p!(Path.dirname(file))
+      File.write!(file, command)
+
+      assert {"", 0} = boot.()
+      refute File.exists?(file)
+      refute File.exists?(Path.dirname(file))
+
+      File.mkdir_p!(Path.dirname(file))
+      File.write!(file, command <> "\nAnd tell me first.\n")
+      assert {"", 0} = boot.()
+      assert File.read!(file) == command <> "\nAnd tell me first.\n"
+    end
+
+    test "MWT's tools go into a TOML file once, and one there already is left as it is",
          %{inbox: inbox, home: home, boot: boot} do
-      fake = Path.join(inbox, "bin/mwt")
-      File.mkdir_p!(Path.dirname(fake))
-      File.write!(fake, "#!/bin/sh\n")
-      File.chmod!(fake, 0o755)
-      config = Path.join(home, ".codex/config.toml")
+      fake = fake_mwt(inbox)
+      {:toml, path} = Agents.Codex.tools()
+      config = Path.join(home, path)
       File.mkdir_p!(Path.dirname(config))
       File.write!(config, "model = \"gpt-5\"\n")
 
@@ -189,29 +265,55 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       assert File.read!(config) == "[mcp_servers.mwt]\ncommand = \"/usr/local/bin/mine\"\n"
     end
 
-    test "/handoff is a command for Claude Code and Codex, put back at every boot", %{
+    test "MWT's tools go into a JSON file once, beside the user's servers",
+         %{inbox: inbox, home: home, boot: boot} do
+      fake = fake_mwt(inbox)
+      {:json, path} = Agents.Antigravity.tools()
+      config = Path.join(home, path)
+      mwt = %{"command" => fake, "args" => ["mcp"]}
+
+      # None yet: made, and a second boot changes nothing.
+      assert {"", 0} = boot.()
+      written = File.read!(config)
+      assert JSON.decode!(written) == %{"mcpServers" => %{"mwt" => mwt}}
+      assert {"", 0} = boot.()
+      assert File.read!(config) == written
+
+      # The user's servers stay, in either shape Antigravity reads.
+      mine = %{"command" => "npx", "args" => ["-y", "their-server"]}
+      File.write!(config, JSON.encode!(%{"mcpServers" => %{"theirs" => mine}}))
+      assert {"", 0} = boot.()
+
+      assert JSON.decode!(File.read!(config)) == %{
+               "mcpServers" => %{"theirs" => mine, "mwt" => mwt}
+             }
+
+      File.write!(config, JSON.encode!(%{"theirs" => mine}))
+      assert {"", 0} = boot.()
+      assert JSON.decode!(File.read!(config)) == %{"theirs" => mine, "mwt" => mwt}
+
+      # One the user changed stays theirs, and a file that isn't JSON stays
+      # as it is.
+      changed = JSON.encode!(%{"mcpServers" => %{"mwt" => %{"command" => "/usr/local/bin/mine"}}})
+      File.write!(config, changed)
+      assert {"", 0} = boot.()
+      assert File.read!(config) == changed
+
+      File.write!(config, "{\"mcpServers\": {,}")
+      assert {output, 1} = boot.()
+      assert output =~ "could not add MWT's tools to #{config}"
+      assert File.read!(config) == "{\"mcpServers\": {,}"
+    end
+
+    test "a step the script doesn't know is said, and the others still run", %{
       inbox: inbox,
       home: home,
       boot: boot
     } do
-      command =
-        File.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", "handoff-command.md"]))
-
-      File.write!(Path.join(inbox, "handoff-command.md"), command)
-
-      assert {"", 0} = boot.()
-      claude = Path.join(home, ".claude/commands/handoff.md")
-      codex = Path.join(home, ".codex/prompts/handoff.md")
-      assert File.read!(claude) == command and File.read!(codex) == command
-
-      # Both read the description from its front matter and put the words
-      # typed after /handoff where $ARGUMENTS is.
-      assert command =~ ~r/\A---\ndescription: .+\nargument-hint: .+\n---\n/
-      assert command =~ "mwt help handoff" and command =~ "$ARGUMENTS"
-
-      File.write!(claude, "changed in the VM\n")
-      assert {"", 0} = boot.()
-      assert File.read!(claude) == command
+      File.write!(Path.join(inbox, "agents.manifest"), "fly\tsomewhere\nblock\t.x/RULES.md\n")
+      assert {output, 1} = boot.()
+      assert output =~ "mwt-boot: no step fly"
+      assert File.read!(Path.join(home, ".x/RULES.md")) == Instructions.block()
     end
 
     test "a later boot replaces the block and leaves the rest", %{
@@ -361,6 +463,13 @@ defmodule MWTClient.Sandbox.InstructionsTest do
     for {file, budget} <- @budgets do
       size = byte_size(File.read!(Path.join(File.cwd!(), file)))
 
+      # The memory's rules are of the standing text, in a file of their own
+      # only so that they go when OptMem is off: they count in its budget.
+      size =
+        if file == "priv/sandbox/agents.md",
+          do: size + byte_size(File.read!(Path.join(File.cwd!(), "priv/sandbox/memory.md"))),
+          else: size
+
       assert size <= budget,
              "#{file} is #{size} bytes, over its budget of #{budget}. Agents read it in " <>
                "every session: make room first (move what only some tasks need into a " <>
@@ -398,9 +507,12 @@ defmodule MWTClient.Sandbox.InstructionsTest do
   end
 
   test "the user's way of working follows the instructions, under MWT's heading, when written" do
-    agents = File.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", "agents.md"]))
+    # agents.md says how to work in the VM, memory.md how to keep a memory
+    # (while OptMem is on); the way of working is the user's.
+    agents =
+      File.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", "agents.md"])) <>
+        "\n" <> File.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", "memory.md"]))
 
-    # agents.md says how to work in the VM; the way of working is the user's.
     refute agents =~ "way of working"
 
     assert Instructions.text() == agents
@@ -583,5 +695,13 @@ defmodule MWTClient.Sandbox.InstructionsTest do
     assert Instructions.text() =~ ~r/You send an id and values,\s+never a command/
     assert guides["propose"] =~ "mwt propose commands"
     assert guides["propose"] =~ "The narrowest shape that works"
+  end
+
+  defp fake_mwt(inbox) do
+    fake = Path.join(inbox, "bin/mwt")
+    File.mkdir_p!(Path.dirname(fake))
+    File.write!(fake, "#!/bin/sh\n")
+    File.chmod!(fake, 0o755)
+    fake
   end
 end

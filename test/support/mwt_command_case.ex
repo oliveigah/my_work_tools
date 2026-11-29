@@ -64,15 +64,13 @@ defmodule MWTClient.MwtCommandCase do
   def mwt(context, args, opts \\ []) do
     {input, opts} = Keyword.pop(opts, :input)
 
-    env = [
-      {"PATH", context.bin <> ":" <> System.get_env("PATH")},
-      {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(context.username)},
-      {"MWT_AGENT", "claude"},
-      {"MWT_THREAD", "Ship the release"},
-      {"CLAUDE_CODE_SESSION_ID", nil},
-      {"CLAUDE_PID", nil},
-      {"CODEX_THREAD_ID", nil}
-    ]
+    env =
+      [
+        {"PATH", context.bin <> ":" <> System.get_env("PATH")},
+        {"MWT_CHANNEL", "UNIX-CONNECT:" <> Channel.socket_path(context.username)},
+        {"MWT_AGENT", "claude"},
+        {"MWT_THREAD", "Ship the release"}
+      ] ++ Enum.map(MWTClient.Sandbox.Agents.variables(), &{&1, nil})
 
     if input do
       # A script on stdin: run through a shell so the CLI's stdin is a pipe.

@@ -9,33 +9,41 @@ defmodule MWTClient.Sandbox.Instructions do
   not a fact of the VM (`Settings`, `way_of_working`), joining the
   instructions only when they wrote one.
 
-  The standing text is kept short on purpose: Claude Code and Codex load
-  it, whole, into every session, subagent and approval review, and a rule
-  every task needs is followed less often among pages that only some do.
+  The standing text is kept short on purpose: the agents load it, whole,
+  into every session, subagent and approval review, and a rule every task
+  needs is followed less often among pages that only some do.
 
-  The instructions reach Claude Code and Codex through their global files in
-  the VM's Home, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, as a block
-  (`block/0`) that a script run in the VM after every boot puts there. The
-  rest of each file is left alone. Agents may edit the block meanwhile; the
-  next boot undoes it. The same script puts the `/handoff` command
-  (`priv/sandbox/handoff-command.md`) in each agent's own commands folder.
+  The instructions reach every agent MWT supports (`MWTClient.Sandbox.Agents`)
+  through the file it loads globally in the VM's Home (`home_files/0`), as
+  a block (`block/0`) that a script run in the VM after every boot puts
+  there. The rest of each file is left alone. Agents may edit the block
+  meanwhile; the next boot undoes it. The same script puts `/handoff` where
+  each agent takes it: the command (`priv/sandbox/handoff-command.md`), or
+  the same steps as a skill (`handoff_skill/0`).
   """
 
   alias MWTClient.Sandbox.{Destinations, Grant, Param}
 
   @begin "<!-- mwt:begin · MWT rewrites this block before every start; write below it -->"
   @finish "<!-- mwt:end -->"
-  @home_files [".claude/CLAUDE.md", ".codex/AGENTS.md"]
 
   @doc """
-  The standing instructions, as Markdown: how to work in the VM, and after
-  it, with `way_of_working: text`, the user's own text on how they like to
-  work with agents, under a heading of MWT's that says whose it is. An
-  empty text adds nothing.
+  The standing instructions, as Markdown: how to work in the VM
+  (`priv/sandbox/agents.md`); how to keep a memory with OptMem
+  (`priv/sandbox/memory.md`), unless `optmem: false`; and after them, with
+  `way_of_working: text`, the user's own text on how they like to work
+  with agents, under a heading of MWT's that says whose it is. An empty
+  text adds nothing.
   """
   @spec text(keyword()) :: String.t()
   def text(opts \\ []) do
     agents = priv("agents.md")
+
+    # Their memory, OptMem, while it is on (`MWTClient.Sandbox.Memory`).
+    agents =
+      if Keyword.get(opts, :optmem, true),
+        do: agents <> "\n" <> priv("memory.md"),
+        else: agents
 
     case String.trim(opts[:way_of_working] || "") do
       "" -> agents
@@ -52,6 +60,31 @@ defmodule MWTClient.Sandbox.Instructions do
 
     #{way}
     """
+  end
+
+  @doc """
+  The `/handoff` command as a skill, for an agent that lists skills where
+  others list commands (Codex, as `$handoff`; Antigravity): the command's
+  steps, under the name and description a skill's front matter gives,
+  with the user's notes taken from their message, where the command has
+  `$ARGUMENTS`.
+  """
+  @spec handoff_skill() :: String.t()
+  def handoff_skill do
+    ["", front, body] = String.split(priv("handoff-command.md"), "---\n", parts: 3)
+    [description] = Regex.run(~r/^description: (.+)$/m, front, capture: :all_but_first)
+
+    """
+    ---
+    name: handoff
+    description: #{description}. Use it when the user types /handoff or $handoff, or asks you to hand off.
+    ---
+    """ <>
+      String.replace(
+        body,
+        "$ARGUMENTS",
+        "what they wrote after /handoff or $handoff, if anything."
+      )
   end
 
   @doc "MWT's example of a way of working, for the user to start from."
@@ -76,9 +109,9 @@ defmodule MWTClient.Sandbox.Instructions do
   defp priv(file),
     do: MWTClient.Files.read!(Path.join([:code.priv_dir(:mwt_client), "sandbox", file]))
 
-  @doc "The files in Home that carry the block, relative to Home."
+  @doc "The files in Home that carry the block, relative to Home: one per agent (`MWTClient.Sandbox.Agents`)."
   @spec home_files() :: [String.t()]
-  def home_files, do: @home_files
+  def home_files, do: MWTClient.Sandbox.Agents.instruction_files()
 
   @doc """
   The standing instructions as the block the VM puts in `home_files/0`
@@ -354,6 +387,10 @@ defmodule MWTClient.Sandbox.Instructions do
   def usage(%Grant{kind: :mwt, tools: :git_handoff}),
     do: "use: mwt handoff, once the user asks for it. Off, nothing is handed off."
 
+  def usage(%Grant{kind: :mwt, tools: :browser}),
+    do:
+      "use: nothing to do: a program that opens a browser (BROWSER, xdg-open) asks the user, and the page opens on their machine once they allow it; mwt open URL does the same for a URL a tool only prints. A login's redirect to 127.0.0.1:PORT comes back to that port here. Off, nothing opens."
+
   def usage(%Grant{kind: :mwt, tools: :share_sync}),
     do:
       "use: mwt sync [PATH] brings the read-only copies of the user's shared folders up to date (PATH: only the one holding it), and waits for it. Off, they stay as the user last synced them."
@@ -363,7 +400,7 @@ defmodule MWTClient.Sandbox.Instructions do
       "use: mwt sync (or mwt sync $MWT_WORKSPACE/from-vm) copies what you left in $MWT_WORKSPACE/from-vm onto the user's machine, and waits for it. Off, nothing of it goes there."
 
   def usage(%Grant{kind: :mwt, tools: tools}) do
-    "use: MWT's MCP server, mwt mcp, already set up for Claude Code and Codex in this VM: the " <>
+    "use: MWT's MCP server, mwt mcp, already set up for Claude Code, Codex and Antigravity in this VM: the " <>
       case tools do
         :read ->
           "list_* and get_* tools for notes, diagrams and flash cards. HTTP requests can't be read from the VM."
@@ -441,6 +478,9 @@ defmodule MWTClient.Sandbox.Instructions do
       nil -> ""
     end
   end
+
+  defp approval(%Grant{kind: :mwt, tools: :browser}),
+    do: "uses: each open waits for the user's approval, always"
 
   defp approval(%Grant{kind: :agent_commands}),
     do:

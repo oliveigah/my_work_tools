@@ -145,7 +145,7 @@ VM ──all TCP──▶ msb ──CONNECT──▶ relay ──proxy.sock─�
 VM ──DNS──────▶ msb ───────────▶ relay ──dns.sock────▶ MWT's DNS ────▶ this machine's resolver
 VM ──vsock────▶ channel.sock ──▶ the agent channel: `mwt` (grants, request, call, run, why, handoff, mcp…), git fetches
 
-MWT ──msb exec───────▶ the VM: boot, /mnt/mwt and shared folders copied in, slots, handoffs, samples
+MWT ──msb exec───────▶ the VM: boot, /mnt/mwt and shared folders copied in, slots, handoffs, samples, a login's way back
 MWT, Zed ──msb ssh───▶ the VM: ports 4100-4199 forwarded here, Zed's remote project
 
 msb and the relay run in a bubble (bwrap): no home folder, no network but loopback
@@ -194,6 +194,16 @@ network card, which msb doesn't offer.
 - **MWT owns the VM's life.** It creates, starts and stops the VM, which
   stops when MWT quits or locks. Servers on ports 4100 to 4199 in the VM
   open on your machine by themselves.
+- **A page the VM opens, opens here once you allow it.** The VM's
+  `BROWSER` and `xdg-open` lead to `mwt open`, so a program that opens a
+  browser asks with or without an agent at work: a login Zed's agent
+  panel starts has none. Every open asks (`Grant.always_asks?`), and only
+  http and https pages open, never one on loopback, which here would be
+  your own programs. A login's redirect to `127.0.0.1:PORT` finds MWT
+  listening on that port here for one request, whose path and query alone
+  go into the VM; your browser gets MWT's own page. A forward of the port
+  would hand the VM every cookie your browser keeps for loopback, and put
+  the VM's page beside MWT's.
 
 ### The network path
 
@@ -450,6 +460,24 @@ the VM                           your machine                  a Git server
 
 ### What agents in the VM are told
 
+- **Every agent MWT supports gets the same parts** (`Sandbox.Agents`):
+  the instructions, in the file it loads every session, OptMem's rules
+  among them while OptMem is on; `/handoff`, where Zed shows the agent's commands; MWT's
+  tools (`mwt mcp`); and how `mwt` tells the agent and its thread apart.
+  A module per agent (Claude Code, Codex, Antigravity) says how it takes
+  each part, none optional, so no agent is the default and the others
+  catch up. `/handoff` is a command where Zed lists the agent's commands
+  and a skill where it lists only skills: Codex's custom prompts never
+  reach Zed. The VM applies the parts after each boot from a manifest MWT
+  writes, so the boot script knows no agent.
+- **Agents' memory is OptMem, MWT's own copy.** One file, vendored at
+  the commit `scripts/optmem.pin` names (`mix optmem.update` moves it), so
+  the VM needs nothing of this machine. A sync copies the VM's memory,
+  under memo's lock, into the workspace's `from-vm/optmem`, which comes
+  here as `from-vm` does, whether or not you have OptMem; yours, when you
+  do, takes what you tick from the VM's notes and is then copied in. It is
+  a feature, on unless you turn it off: off, the VM gets no `memo` and the
+  instructions say nothing of it, and what agents noted stays.
 - **`priv/sandbox/agents.md` every session; a guide when a task needs
   one** (`priv/sandbox/guides/`, `mwt help TOPIC`). What agents read
   costs tokens on every turn, so both have byte budgets that

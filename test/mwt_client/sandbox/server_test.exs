@@ -89,7 +89,8 @@ defmodule MWTClient.Sandbox.ServerTest do
     # MWT's own tools, built in: reading and adding always on, changing on
     # and asking; the projects' Git (fetching, fetching remotes on this
     # machine, handing off), syncing the shared folders and copying the
-    # workspace's from-vm onto this machine always on.
+    # workspace's from-vm onto this machine always on; opening a page in
+    # your browser on and asking, always.
     assert [
              %{id: "mwt-read", state: :on, start: :auto},
              %{id: "mwt-create", state: :on, start: :auto},
@@ -98,11 +99,12 @@ defmodule MWTClient.Sandbox.ServerTest do
              %{id: "git-fetch-remote", state: :on, start: :auto},
              %{id: "git-handoff", state: :on, start: :auto},
              %{id: "share-sync", state: :on, start: :auto},
-             %{id: "workspace", state: :on, start: :auto}
+             %{id: "workspace", state: :on, start: :auto},
+             %{id: "browser", state: :on, start: :on}
            ] = mwt_tools
 
     assert Enum.map(mwt_tools, &MWTClient.Sandbox.Grant.auto_approved?/1) ==
-             [true, true, false, true, true, true, true, true]
+             [true, true, false, true, true, true, true, true, false]
 
     assert snapshot.settings.image_layer == MWTClient.Sandbox.Image.default_layer()
     refute MWTClient.Sandbox.Image.whole_containerfile?(snapshot.settings.image_layer)
@@ -394,7 +396,7 @@ defmodule MWTClient.Sandbox.ServerTest do
 
     # Its memory is on its disk: stopped, there is nothing to read or replace.
     assert Sandbox.vm_memories(username) == {:error, :not_running}
-    assert Sandbox.seed_memory(username) == {:error, :not_running}
+    assert Sandbox.sync_memory(username) == {:error, :not_running}
 
     # Running, it is read through msb, which this test hasn't.
     :sys.replace_state(pid, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
@@ -403,6 +405,41 @@ defmodule MWTClient.Sandbox.ServerTest do
     # What you reviewed is remembered here, whatever the VM holds.
     assert :ok = Sandbox.dismiss_memories(username, 2)
     assert Sandbox.snapshot(username).memory.reviewed == 2
+  end
+
+  test "a memory sync's copy of the VM's memory comes here as from-vm does, OptMem here or not",
+       %{username: username} do
+    pid = GenServer.whereis(Store.via(Server, username))
+    root = "/home/someone/mwt-vm"
+
+    # What the sync's task found: the VM's memory copied into from-vm/optmem,
+    # and no OptMem here to copy in.
+    synced = fn exported ->
+      :sys.replace_state(pid, fn state ->
+        %{state | sync_due: nil, vm: %{state.vm | busy: "Syncing the VM's memory…"}}
+        |> Server.Machine.finished(:sync_memory, %{
+          exported: exported,
+          seeded: :no_memory,
+          root: root
+        })
+      end)
+    end
+
+    state = synced.({:ok, 3})
+    assert state.vm.busy == nil and state.vm.error == nil
+    # Its from-vm is due to come here, as at a sync of your shared folders.
+    assert MapSet.member?(state.sync_due, Path.join(root, "from-vm"))
+
+    assert Enum.any?(
+             state.recent_events,
+             &(&1.summary == "The VM's memory (3 memories) copied to #{root}/from-vm/optmem")
+           )
+
+    # Nothing to copy, or a copy that failed: nothing comes, and a failure says why.
+    assert synced.({:error, :empty}).sync_due == nil
+    state = synced.({:error, "Copying the VM's memory out failed: disk full"})
+    assert state.sync_due == nil
+    assert state.vm.error == "Copying the VM's memory out failed: disk full"
   end
 
   test "a token grant's carriers are the headers its value travels in, authorization unless named",
@@ -1418,7 +1455,7 @@ defmodule MWTClient.Sandbox.ServerTest do
       {mwt_tools, [internet, written]} = Enum.split_with(others, &Grant.mwt_tools?/1)
 
       assert Enum.map(mwt_tools, & &1.id) ==
-               ~w(mwt-read mwt-create mwt-change git-fetch git-fetch-remote git-handoff share-sync workspace)
+               ~w(mwt-read mwt-create mwt-change git-fetch git-fetch-remote git-handoff share-sync workspace browser)
 
       assert %Grant{id: "internet", internet: true, state: :on} = internet
 

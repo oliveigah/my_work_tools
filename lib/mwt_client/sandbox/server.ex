@@ -800,12 +800,13 @@ defmodule MWTClient.Sandbox.Server do
   end
 
   # The VM's memory is on its disk: reached through the VM, while it runs.
-  defp answer({:seed_memory, expect}, _from, state) do
+  # It is copied out with or without OptMem here; yours goes in only if you
+  # have it.
+  defp answer({:sync_memory, expect}, _from, state) do
     cond do
       state.vm.busy -> {:reply, {:error, :busy}, state}
       state.vm.status != :running -> {:reply, {:error, :not_running}, state}
-      not Memory.host_memory?() -> {:reply, {:error, :no_memory}, state}
-      true -> {:reply, :ok, Machine.seed_task(state, expect)}
+      true -> {:reply, :ok, Machine.sync_memory_task(state, expect)}
     end
   end
 

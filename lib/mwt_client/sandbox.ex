@@ -312,13 +312,16 @@ defmodule MWTClient.Sandbox do
   def dismiss_memories(username, upto), do: Server.call(username, {:reviewed, upto, 0})
 
   @doc """
-  Replaces the VM's memory with a copy of yours, in a task, while the VM
-  runs; what it had is moved aside in it. With `expect`, the `size` of
-  `vm_memories/1`, only if the VM noted nothing since.
+  Syncs the VM's memory, in a task, while the VM runs: a copy of it goes
+  into the workspace's `from-vm/optmem`, and comes to this machine as that
+  folder does, whether or not you have OptMem here; then, when you do, a
+  copy of yours replaces it there, what it had moved aside in it. With
+  `expect`, the `size` of `vm_memories/1`, yours goes in only if the VM
+  noted nothing since.
   """
-  @spec seed_memory(username(), non_neg_integer() | nil) ::
-          :ok | {:error, :busy | :not_running | :no_memory}
-  def seed_memory(username, expect \\ nil), do: Server.call(username, {:seed_memory, expect})
+  @spec sync_memory(username(), non_neg_integer() | nil) ::
+          :ok | {:error, :busy | :not_running}
+  def sync_memory(username, expect \\ nil), do: Server.call(username, {:sync_memory, expect})
 
   @doc """
   Turns a grant on for `minutes`, or `:until_off`. With `uses: :all`, every
