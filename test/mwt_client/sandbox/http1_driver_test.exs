@@ -241,6 +241,7 @@ defmodule MWTClient.Sandbox.Http1DriverTest do
     plain = %{@ctx | tls?: false, first: :vm}
     assert Http1.detect("GET / HTTP/1.1\r\nhost: example.com\r\n", plain) == :yes
     assert Http1.detect("GET / HT", plain) == :more
+    assert Http1.detect("GET / HTTP/1.1\r", plain) == :more
     # A plain protocol that begins with a word in capitals isn't HTTP.
     assert Http1.detect("NICK agent\r\nUSER agent 0 * :agent\r\n", plain) == :no
     # A server that greets first.

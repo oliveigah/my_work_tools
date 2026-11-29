@@ -300,7 +300,10 @@ defmodule MWTClient.Sandbox.ServerFirewallTest do
     assert :cut = Gate.upload(username, "files.example", 443, 5 * @mib, 0)
     assert %{rule: :large_upload} = Sandbox.firewall(username).firewall.isolated
     :ok = Sandbox.firewall_release(username, true)
-    assert "files.example" in Sandbox.firewall(username).firewall.trusted
+
+    assert ["files.example"] ==
+             Sandbox.Firewall.exceptions(Sandbox.firewall(username).firewall, :large_upload)
+
     assert :ok = Gate.upload(username, "files.example", 443, 50 * @mib, 0)
     refute isolated?(username)
   end
@@ -455,7 +458,8 @@ defmodule MWTClient.Sandbox.ServerFirewallTest do
 
     assert {:ok, approval} = Server.call(username, {:call, ask})
     assert :ok = Sandbox.decide(username, approval.id, :decline)
-    assert {:ok, _} = Server.call(username, {:call, ask})
+    assert {:ok, retry} = Server.call(username, {:call, ask})
+    assert :ok = Sandbox.decide(username, retry.id, :decline)
     assert {:error, :firewall} = Server.call(username, {:call, ask})
     refute isolated?(username)
   end

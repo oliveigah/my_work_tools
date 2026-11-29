@@ -460,6 +460,7 @@ defmodule MWTClient.Sandbox.Firewall do
   defstruct enabled: true,
             actions: %{},
             trusted: @trusted,
+            exceptions: %{},
             blocked: @blocked,
             protected: @protected,
             mints: @mints,
@@ -471,6 +472,7 @@ defmodule MWTClient.Sandbox.Firewall do
           enabled: boolean(),
           actions: %{rule() => action()},
           trusted: [String.t()],
+          exceptions: %{optional(rule()) => [String.t()]},
           blocked: [String.t()],
           protected: [String.t()],
           mints: [String.t()],
@@ -716,6 +718,31 @@ defmodule MWTClient.Sandbox.Firewall do
   @doc "Whether the rules on destinations spare `host`."
   def trusted?(%__MODULE__{trusted: trusted}, host), do: listed?(host, trusted)
 
+  @doc "Whether a destination is exempt from a particular rule."
+  def trusted?(firewall, rule, host),
+    do: trusted?(firewall, host) or listed?(host, exceptions(firewall, rule))
+
+  @doc "The destinations exempted from a rule on release."
+  def exceptions(%__MODULE__{exceptions: exceptions}, rule), do: Map.get(exceptions, rule, [])
+
+  @doc "Removes a release exception, using the rule and exact saved entry."
+  def remove_exception(firewall, rule, entry) do
+    case Enum.find(Map.keys(firewall.exceptions), &(Atom.to_string(&1) == rule)) do
+      nil ->
+        firewall
+
+      rule ->
+        entries = List.delete(exceptions(firewall, rule), entry)
+
+        exceptions =
+          if entries == [],
+            do: Map.delete(firewall.exceptions, rule),
+            else: Map.put(firewall.exceptions, rule, entries)
+
+        %{firewall | exceptions: exceptions}
+    end
+  end
+
   @doc """
   The entry of `mints`, the credential endpoints, that a request to `host`
   and `path` meets, or nil. A plain host entry also covers its subdomains.
@@ -889,29 +916,33 @@ defmodule MWTClient.Sandbox.Firewall do
 
   @doc """
   Ends the isolation. With `trust: true`, the incident's destination joins
-  the trusted list, as `trust_entry/1` writes it.
+  that rule's exceptions, as `trust_entry/1` writes it.
   """
   @spec release(t(), DateTime.t(), boolean()) :: t()
   def release(%__MODULE__{isolated: nil} = firewall, _now, _trust?), do: firewall
 
   def release(%__MODULE__{isolated: incident} = firewall, now, trust?) do
     entry = trust? && trust_entry(incident)
-    added? = entry && not trusted?(firewall, entry)
+    added? = entry && not trusted?(firewall, incident.rule, entry)
     released = %{incident | released_at: now, released: if(added?, do: :trust, else: :release)}
-    trusted = if added?, do: firewall.trusted ++ [entry], else: firewall.trusted
+
+    exceptions =
+      if added?,
+        do: Map.update(firewall.exceptions, incident.rule, [entry], &(&1 ++ [entry])),
+        else: firewall.exceptions
 
     %{
       firewall
       | isolated: nil,
-        trusted: trusted,
+        exceptions: exceptions,
         incidents: Enum.map(firewall.incidents, &if(&1.id == incident.id, do: released, else: &1))
     }
   end
 
   @doc """
-  The entry *Trust HOST from now on* adds for `incident`, or nil: the
+  The rule-specific exception release adds for `incident`, or nil: the
   name or address the destination rule reported. A DNS tunnel finding
-  reports its parent domain. Trusting a name also covers its subdomains.
+  reports its parent domain. A name exception also covers its subdomains.
   A destination a tunnel names with its port (`example.com:443`) is taken
   without it; one that can't be an entry of the list gives nil.
 
@@ -1020,24 +1051,38 @@ defmodule MWTClient.Sandbox.Firewall do
   @doc "The finding that decides: isolate over block over alert; nil when there is none."
   @spec worst([finding()]) :: finding() | nil
   def worst(findings) do
-    Enum.min_by(
-      findings,
-      &Enum.find_index([:isolate, :block, :alert], fn a -> a == &1.action end),
-      fn ->
-        nil
-      end
-    )
+    worst =
+      Enum.min_by(
+        findings,
+        &Enum.find_index([:isolate, :block, :alert], fn a -> a == &1.action end),
+        fn -> nil end
+      )
+
+    case worst do
+      %{rule: :large_upload, action: :isolate} ->
+        # One report can trip both the hostname and address windows.
+        keys =
+          for %{rule: :large_upload, action: :isolate, key: key} <- findings, uniq: true, do: key
+
+        if length(keys) > 1, do: %{worst | key: {:upload_windows, keys}}, else: worst
+
+      finding ->
+        finding
+    end
   end
 
   @doc """
   The watch with what `rule` counted under `key` (a finding's, `t:finding/0`)
   dropped: an isolation released, what it was counted on counts again
   from zero, so the next connection or lookup isn't judged on what you
-  just reviewed. Only that window goes: what other rules, or this rule
-  under other keys, were counting stays. A nil key (an incident saved
+  just reviewed. Only the windows that triggered the isolation go.
+  Other rules and unrelated windows keep their counts. A nil key (an incident saved
   before it kept one) drops every window of the rule.
   """
   @spec forget(map(), rule() | nil, term()) :: map()
+  def forget(watch, :large_upload, {:upload_windows, keys}),
+    do: Enum.reduce(keys, watch, &forget(&2, :large_upload, &1))
+
   def forget(watch, :large_upload, {:capacity, :uploads}), do: drop_window(watch, :uploads, nil)
   def forget(watch, :large_upload, key), do: drop_window(watch, :uploads, key)
 
@@ -1131,17 +1176,21 @@ defmodule MWTClient.Sandbox.Firewall do
 
       listed =
         cond do
-          listed?(name, firewall.blocked) ->
+          listed?(name, firewall.blocked) and not trusted?(firewall, :blocked_service, name) ->
             [{:blocked_service, domain, "Looked up #{name}, on the blocked list", name, nil}]
 
-          listed?(name, @resolver_names) ->
+          listed?(name, @resolver_names) and not trusted?(firewall, :dns_bypass, name) ->
             [{:dns_bypass, name, "Looked up #{name}, a DNS-over-HTTPS resolver", name, nil}]
 
           true ->
             []
         end
 
-      {watch, shaped} = names(watch, name, domain, now)
+      {watch, shaped} =
+        if trusted?(firewall, :dns_tunnel, name),
+          do: {watch, []},
+          else: names(watch, name, domain, now)
+
       {watch, leaks ++ listed ++ shaped}
     end
   end
@@ -1151,51 +1200,38 @@ defmodule MWTClient.Sandbox.Firewall do
       {watch, []}
     else
       at = "#{address}:#{port}"
+      dns? = not trusted?(firewall, :dns_bypass, address)
 
       listed =
         cond do
-          listed?(address, firewall.blocked) ->
+          listed?(address, firewall.blocked) and not trusted?(firewall, :blocked_service, address) ->
             [
               {:blocked_service, address, "Connected to #{at}, on the blocked list", address,
                port}
             ]
 
-          port == 853 ->
+          dns? and port == 853 ->
             [{:dns_bypass, address, "DNS over TLS to #{at}", address, port}]
 
-          port == 53 ->
+          dns? and port == 53 ->
             [{:dns_bypass, address, "DNS straight to #{at}, around MWT", address, port}]
 
-          address in @resolver_addresses and port == 443 ->
+          dns? and address in @resolver_addresses and port == 443 ->
             [{:dns_bypass, address, "DNS over HTTPS to #{at}", address, port}]
 
-          port in @unusual_ports ->
+          port in @unusual_ports and not trusted?(firewall, :unusual_port, address) ->
             [{:unusual_port, at, "Connected to #{at}: #{port_words(port)}", address, port}]
 
           true ->
             []
         end
 
-      ports =
-        watch.ports
-        |> Map.get(address, [])
-        |> Enum.filter(fn {seen, _} -> now - seen < @scan_window end)
-        |> then(&[{now, port} | Enum.reject(&1, fn {_, seen} -> seen == port end)])
-        |> Enum.take(@ports_per_address * 2)
-
-      {watch, full} = record_window(watch, :ports, address, ports, now, :scanning)
-
-      scanned =
-        if length(ports) >= @ports_per_address,
-          do: [
-            {:scanning, address, "#{length(ports)} ports of #{address} in a minute", address,
-             port}
-          ],
-          else: []
-
-      {watch, swept} = sweep(watch, address, port, now)
-
-      {watch, listed ++ scanned ++ swept ++ full}
+      if trusted?(firewall, :scanning, address) do
+        {watch, listed}
+      else
+        {watch, scanned} = scan_ports(watch, address, port, now)
+        {watch, listed ++ scanned}
+      end
     end
   end
 
@@ -1230,14 +1266,14 @@ defmodule MWTClient.Sandbox.Firewall do
       trusted?(firewall, name) ->
         {watch, []}
 
-      listed?(name, firewall.blocked) ->
+      listed?(name, firewall.blocked) and not trusted?(firewall, :blocked_service, name) ->
         {watch,
          [
            {:blocked_service, domain(name), "Connected to #{name}, on the blocked list", name,
             port}
          ]}
 
-      listed?(name, @resolver_names) ->
+      listed?(name, @resolver_names) and not trusted?(firewall, :dns_bypass, name) ->
         {watch, [{:dns_bypass, name, "DNS over HTTPS to #{name}", name, port}]}
 
       true ->
@@ -1329,8 +1365,12 @@ defmodule MWTClient.Sandbox.Firewall do
     end
   end
 
-  defp sense(_firewall, watch, {:declined, key}, now),
-    do: {put_in(watch.declined[key], {now, 0}), []}
+  defp sense(_firewall, watch, {:declined, key}, now) do
+    case watch.declined do
+      %{^key => {at, _asks}} when now - at < @declined_for -> {watch, []}
+      _new_window -> {put_in(watch.declined[key], {now, 0}), []}
+    end
+  end
 
   defp sense(_firewall, watch, {:ask, key, what}, now) do
     case watch.declined do
@@ -1396,7 +1436,7 @@ defmodule MWTClient.Sandbox.Firewall do
   # Keep each name's bytes separately so a later trust entry can exempt
   # its old bytes without exempting the other names in the same window.
   defp upload(firewall, watch, destination, port, up, down, now) do
-    if trusted?(firewall, destination) do
+    if trusted?(firewall, :large_upload, destination) do
       {watch, []}
     else
       key = upload_key(destination)
@@ -1527,6 +1567,28 @@ defmodule MWTClient.Sandbox.Firewall do
     {watch, found ++ full}
   end
 
+  defp scan_ports(watch, address, port, now) do
+    ports =
+      watch.ports
+      |> Map.get(address, [])
+      |> Enum.filter(fn {seen, _} -> now - seen < @scan_window end)
+      |> then(&[{now, port} | Enum.reject(&1, fn {_, seen} -> seen == port end)])
+      |> Enum.take(@ports_per_address * 2)
+
+    {watch, full} = record_window(watch, :ports, address, ports, now, :scanning)
+
+    scanned =
+      if length(ports) >= @ports_per_address,
+        do: [
+          {:scanning, address, "#{length(ports)} ports of #{address} in a minute", address, port}
+        ],
+        else: []
+
+    {watch, swept} = sweep(watch, address, port, now)
+
+    {watch, scanned ++ swept ++ full}
+  end
+
   # Many distinct addresses on one non-web port in a minute: a sweep for a
   # service (SSH, databases, RDP). Web ports are browsing and not counted;
   # connecting to one host many times isn't a sweep either.
@@ -1557,7 +1619,7 @@ defmodule MWTClient.Sandbox.Firewall do
     flows
     |> Enum.group_by(fn {{_minute, name}, _bytes} -> name end, &elem(&1, 1))
     |> Enum.reduce({0, 0}, fn {name, totals}, acc ->
-      if trusted?(firewall, name) do
+      if trusted?(firewall, :large_upload, name) do
         acc
       else
         Enum.reduce(totals, acc, fn {up, down}, {sent, back} -> {sent + up, back + down} end)

@@ -117,6 +117,12 @@ defmodule MWTClient.Sandbox.Server.Firewall do
             {:ok, changed, "Firewall: #{list} list changed (#{length(Map.get(changed, list))})"}
           end
 
+        {:remove_exception, rule, entry} when is_binary(rule) and is_binary(entry) ->
+          case Firewall.remove_exception(firewall, rule, entry) do
+            ^firewall -> {:error, :bad_change}
+            changed -> {:ok, changed, "Firewall: removed rule exception for #{entry}"}
+          end
+
         {:reset_list, list} when is_atom(list) ->
           if list in Firewall.lists(),
             do:
@@ -286,7 +292,7 @@ defmodule MWTClient.Sandbox.Server.Firewall do
 
   @doc """
   Ends the isolation and the isolation's locks; with `trust?`, the
-  incident's destination joins the trusted list. Your own locks stay.
+  incident's destination joins its rule's exception list. Your own locks stay.
   """
   def release(state, trust?) do
     case of(state) do
@@ -295,8 +301,10 @@ defmodule MWTClient.Sandbox.Server.Firewall do
 
       %Firewall{isolated: incident} = firewall ->
         released = Firewall.release(firewall, State.now(), trust?)
-        entry = if released.trusted != firewall.trusted, do: Firewall.trust_entry(incident)
-        trusted = if entry, do: ", #{entry} trusted from now on", else: ""
+        entry = if released.exceptions != firewall.exceptions, do: Firewall.trust_entry(incident)
+
+        trusted =
+          if entry, do: ", #{entry} exempt from #{Firewall.rule_name(incident.rule)}", else: ""
 
         # What it was counted on starts over before the mark goes: the
         # watch answers what already waits there as isolated, then judges
@@ -323,7 +331,7 @@ defmodule MWTClient.Sandbox.Server.Firewall do
                 {"For", EventDetails.duration(DateTime.diff(State.now(), incident.at, :second))},
                 {"By", Firewall.isolated_by(incident)},
                 {"Seen", incident.summary},
-                {"Trusted from now on", entry || nil}
+                {"Rule exception", entry && "#{entry} · #{Firewall.rule_name(incident.rule)}"}
               ])
             ]
           })

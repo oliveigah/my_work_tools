@@ -162,12 +162,18 @@ defmodule MWTClientWeb.SandboxFirewallLiveTest do
     assert has_element?(view, "#firewall-findings", model)
 
     view |> element("#firewall-isolated") |> render_click()
-    assert has_element?(view, "#firewall-release-trust", "Trust #{model} from now on")
+    assert has_element?(view, "#firewall-release-trust", "Exclude #{model} from Large upload")
 
     view |> form("#firewall-release-form", release: %{trust: "true"}) |> render_submit()
-    trusted = Sandbox.firewall(username).firewall.trusted
-    assert model in trusted
-    refute "googleapis.com" in trusted
+    firewall = Sandbox.firewall(username).firewall
+    assert [model] == Sandbox.Firewall.exceptions(firewall, :large_upload)
+    refute model in firewall.trusted
+
+    view
+    |> element("#firewall-rule-large_upload button[phx-click=firewall_remove_exception]")
+    |> render_click()
+
+    assert [] == Sandbox.Firewall.exceptions(Sandbox.firewall(username).firewall, :large_upload)
   end
 
   test "the activity page opens on the firewall's group", %{conn: conn, username: username} do

@@ -128,6 +128,16 @@ defmodule MWTClient.Sandbox.EgressPlainHttpTest do
     assert is_binary(id)
   end
 
+  test "plain HTTP is read when the request line arrives in two parts", %{proxy: proxy} do
+    socket = connect(proxy)
+    :ok = :gen_tcp.send(socket, "GET /readme HTTP/1.1\r")
+    assert {:error, :timeout} = :gen_tcp.recv(socket, 0, 100)
+    :ok = :gen_tcp.send(socket, "\nHost: example.com\r\n\r\n")
+
+    assert SandboxProxy.read_answer(socket, :gen_tcp) =~ "/readme"
+    assert_receive {:host_got, "GET /readme HTTP/1.1\r\nhost: example.com\r\n" <> _}
+  end
+
   test "the firewall screens the Host of plain HTTP on an IP connection", %{proxy: proxy} do
     assert get(proxy, "/dns", [{"host", "dns.google"}]) =~ "403"
     refute_received {:host_got, _}

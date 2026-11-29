@@ -318,7 +318,7 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
       "Isolating locked every network, credential and your machine, and changed no grant. Releasing ends those locks: what you locked yourself stays locked, and every grant is as you left it."
 
   defp released_words(:release), do: "Released"
-  defp released_words(:trust), do: "Released, trusted"
+  defp released_words(:trust), do: "Released with exception"
 
   ## Releasing an isolation the firewall made
 
@@ -382,14 +382,10 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
             <.input
               field={@form[:trust]}
               type="checkbox"
-              label={"Trust #{@trust} from now on"}
+              label={"Exclude #{@trust} from #{Firewall.rule_name(@incident.rule)}"}
             />
             <p class="mt-1 pl-5.5 text-[11px] leading-4 text-faint">
-              The rules on destinations spare it.
-              <%= if @incident.rule == :dns_tunnel do %>
-                This covers {@trust} and all its subdomains.
-              <% end %>
-              A placeholder sent there is still caught.
+              This exception applies to this rule only. A hostname exception also covers its subdomains.
             </p>
           </div>
         </div>
@@ -451,6 +447,24 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
               <p class="mt-0.5 truncate text-[11px] text-muted" title={rule.brief}>
                 {rule.brief}
               </p>
+              <ul :if={Firewall.exceptions(@firewall, rule.id) != []} class="mt-1 space-y-1">
+                <li
+                  :for={entry <- Firewall.exceptions(@firewall, rule.id)}
+                  class="flex flex-wrap items-center gap-x-2 text-[11px] text-muted"
+                >
+                  <span class="break-all">{entry}</span>
+                  <button
+                    type="button"
+                    class="text-link hover:underline"
+                    phx-click="firewall_remove_exception"
+                    phx-value-rule={rule.id}
+                    phx-value-entry={entry}
+                    aria-label={"Remove exception for #{entry}"}
+                  >
+                    Remove exception
+                  </button>
+                </li>
+              </ul>
             </div>
             <.segmented
               id={"firewall-action-#{rule.id}"}

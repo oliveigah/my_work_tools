@@ -2179,6 +2179,10 @@ defmodule MWTClientWeb.SandboxLive do
     end
   end
 
+  def handle_event("firewall_remove_exception", %{"rule" => rule, "entry" => entry}, socket) do
+    firewall_set(socket, {:remove_exception, rule, entry})
+  end
+
   def handle_event("firewall_reset_list", %{"list" => list}, socket) do
     case firewall_list(list) do
       nil ->

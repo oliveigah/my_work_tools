@@ -42,6 +42,25 @@ defmodule MWTClient.Sandbox.FirewallReleaseTest do
     assert %{rule: :large_upload} = incident(username)
   end
 
+  test "release clears both upload windows that fired and preserves unrelated counts", %{
+    username: username
+  } do
+    destinations = ["files.example", "93.184.216.34"]
+    assert :ok = Gate.upload(username, "other.example", 443, 3 * @mib, 0)
+    assert :cut = Gate.upload(username, destinations, 443, 4 * @mib, 0)
+    assert %{rule: :large_upload} = incident(username)
+
+    :ok = Sandbox.firewall_release(username, false)
+
+    for destination <- destinations do
+      assert :ok = Gate.upload(username, destination, 443, 0, 0)
+      assert :ok = Gate.upload(username, destination, 443, @mib, 0)
+    end
+
+    assert :cut = Gate.upload(username, "other.example", 443, @mib, 0)
+    assert %{rule: :large_upload, host: "other.example"} = incident(username)
+  end
+
   test "released, names under a domain count from zero again", %{username: username} do
     for i <- 1..41, do: Gate.lookup(username, "n#{i}.names.example")
     assert %{rule: :dns_tunnel, host: "names.example"} = incident(username)
@@ -77,8 +96,11 @@ defmodule MWTClient.Sandbox.FirewallReleaseTest do
     assert %{rule: :large_upload, host: ^model} = incident(username)
 
     :ok = Sandbox.firewall_release(username, true)
-    assert model in trusted(username)
-    refute "googleapis.com" in trusted(username)
+
+    assert [model] ==
+             Sandbox.Firewall.exceptions(Sandbox.firewall(username).firewall, :large_upload)
+
+    refute model in trusted(username)
 
     # The model's host is spared from now on; the rest of the cloud isn't.
     assert :ok = Gate.upload(username, model, 443, 50 * @mib, 0)

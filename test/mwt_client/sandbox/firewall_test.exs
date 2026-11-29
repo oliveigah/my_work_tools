@@ -423,6 +423,15 @@ defmodule MWTClient.Sandbox.FirewallTest do
                ])
     end
 
+    test "releasing a joint upload finding forgets both windows" do
+      destinations = ["files.example", "93.184.216.34"]
+      {watch, found} = check({:upload, destinations, 443, 4 * @mib, 0})
+      assert %{rule: :large_upload, key: key} = Firewall.worst(found)
+
+      released = Firewall.forget(watch, :large_upload, key)
+      assert released.uploads == %{}
+    end
+
     test "empty checks do not allocate a window and small reports preserve earlier bytes" do
       {watch, []} = check({:upload, "files.example", 443, 0, 0})
       assert watch.uploads == %{}
@@ -576,6 +585,19 @@ defmodule MWTClient.Sandbox.FirewallTest do
         ])
 
       assert [%{rule: :asks_after_decline, action: :alert}] = found
+    end
+
+    test "repeated declines preserve the count until the window expires" do
+      key = {:call, "example"}
+      decline = {:declined, key}
+      ask = {:ask, key, "Example"}
+      {:ok, firewall} = Firewall.set_action(Firewall.new(), :asks_after_decline, :block)
+
+      assert [%{action: :block}] =
+               run([{0, decline}, {1, ask}, {2, decline}, {3, ask}], firewall)
+
+      assert [] =
+               run([{0, decline}, {1, ask}, {2, decline}, {30 * @minute, ask}], firewall)
     end
 
     test "asking for what you didn't decline, or long after, is fine" do
@@ -753,7 +775,13 @@ defmodule MWTClient.Sandbox.FirewallTest do
       refute Firewall.trusted?(released, "files.example")
 
       trusted = Firewall.release(firewall, now, true)
-      assert Firewall.trusted?(trusted, "files.example")
+      assert Firewall.trusted?(trusted, :large_upload, "files.example")
+      refute Firewall.trusted?(trusted, "files.example")
+
+      {:ok, blocked} = Firewall.set_list(trusted, :blocked, "files.example")
+      assert {_, [%{rule: :blocked_service}]} = check({:host, "files.example", 443}, blocked)
+      assert {_, []} = check({:upload, "files.example", 443, 5 * @mib, 0}, blocked)
+      assert Firewall.upgrade(Map.from_struct(trusted)).exceptions == trusted.exceptions
       assert [%{released: :trust}] = trusted.incidents
     end
 
@@ -767,8 +795,9 @@ defmodule MWTClient.Sandbox.FirewallTest do
           ] do
         finding = %{rule: :large_upload, action: :isolate, summary: "s", host: host, port: 443}
         firewall = Firewall.isolate(Firewall.new(), finding, [], now, "i1")
-        assert entry in Firewall.release(firewall, now, true).trusted
-        refute "googleapis.com" in Firewall.release(firewall, now, true).trusted
+
+        assert [entry] ==
+                 Firewall.exceptions(Firewall.release(firewall, now, true), :large_upload)
       end
 
       # A destination that can't be an entry trusts nothing.
@@ -793,7 +822,7 @@ defmodule MWTClient.Sandbox.FirewallTest do
         assert Firewall.trust_entry(firewall.isolated) == nil
 
         released = Firewall.release(firewall, now, true)
-        assert released.trusted == firewall.trusted
+        assert released.exceptions == firewall.exceptions
         assert [%{released: :release}] = released.incidents
       end
     end

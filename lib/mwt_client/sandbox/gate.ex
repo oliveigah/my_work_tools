@@ -271,7 +271,7 @@ defmodule MWTClient.Sandbox.Gate do
   """
   def remember_trusted(username, name, answer) do
     with %{firewall: firewall} <- view(username),
-         true <- Firewall.trusted?(firewall, name),
+         true <- Firewall.trusted?(firewall, :large_upload, name),
          {[_ | _] = addresses, seconds} <- MWTClient.Sandbox.Dns.addresses(answer, name) do
       answered(username, name, addresses, seconds, @trusted_hold)
     end
@@ -911,7 +911,7 @@ defmodule MWTClient.Sandbox.Gate do
       # the VM's word only. A fixed call's address is MWT's own: it
       # resolved the call's host itself (`Egress.FixedCall`), and keeps no
       # record of it that a connection of the VM's could use.
-      fixed == nil && name && Firewall.trusted?(view.firewall, name) &&
+      fixed == nil && name && Firewall.trusted?(view.firewall, :large_upload, name) &&
           not answered_name?(username, ip, name) ->
         log(username, %{
           outcome: :blocked,
@@ -1001,7 +1001,7 @@ defmodule MWTClient.Sandbox.Gate do
     if view.firewall.enabled do
       counted? =
         Destinations.classify(ip, [], Routes.networks()) == :public and
-          not Firewall.trusted?(view.firewall, destination)
+          not Firewall.trusted?(view.firewall, :large_upload, destination)
 
       %{
         destination: destination,

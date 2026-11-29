@@ -133,7 +133,7 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
 
     cond do
       rest =~ ~r/\A[A-Z]{1,20} [\x21-\x7e]+ HTTP\/1\.[01]\r\n/ -> :yes
-      byte_size(data) < 8192 and rest =~ ~r/\A(\r|[A-Z]{1,20}( [^\r\n]*)?)?\z/ -> :more
+      byte_size(data) < 8192 and rest =~ ~r/\A(\r|[A-Z]{1,20}( [^\r\n]*\r?)?)?\z/ -> :more
       true -> :no
     end
   end

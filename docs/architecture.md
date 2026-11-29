@@ -405,8 +405,9 @@ not a patient leak.
 Public connections opened by a grant over part of the Internet are still
 watched. Private scanning counts only refused probes to ungranted
 private or reserved addresses. DNS checks for every kind of placeholder
-before grant refusals. Plain HTTP checks the request's Host and applies
-the credential's destination rules before refusing plain-text use.
+before grant refusals. Plain HTTP detection can wait briefly for more
+bytes when a request line is incomplete. The HTTP driver checks Host
+and applies credential destination rules before refusing plain-text use.
 
 Upload accounting includes read and unread connections. Ordinary names
 share a domain window, while hosted-provider names count by full hostname.
@@ -416,9 +417,10 @@ buckets so a later trust entry can exempt that name's earlier bytes.
 Full windows report saturation after pruning expired entries, preserving
 the active counts.
 
-A release can add trust only for findings that respect destination trust.
-When DNS reports the parent domain, that trust covers the domain and its
-subdomains. Saved protected-path and credential-endpoint lists receive
+A release can exempt the destination from the rule that fired. These
+exceptions can be removed from the rule's row. A hostname exception
+includes its subdomains. The Trusted list applies across destination
+rules. Saved protected-path and credential-endpoint lists receive
 new defaults, while explicitly removed defaults stay removed until you
 restore them or reset the list. Credential endpoints can match one host
 label with a wildcard and match path segments without regard to case.
