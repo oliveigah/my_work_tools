@@ -513,6 +513,9 @@ defmodule MWTClient.Sandbox.Server.Machine do
     # A first copy of its memory as soon as it runs (`MemoryCopy`).
     state = state |> Copying.answer_waiters() |> check_image() |> MemoryCopy.start()
 
+    # Some come from the VM's own boot script: cut short.
+    Enum.each(errors, &Logger.warning("VM boot step failed: #{String.slice(&1, 0, 400)}"))
+
     if errors == [],
       do: state,
       else: State.change(state, :vm, &%{&1.vm | error: Enum.join(errors, " ")})
@@ -682,6 +685,26 @@ defmodule MWTClient.Sandbox.Server.Machine do
     })
   end
 
+  # What a check found that MWT didn't do: the VM stopped by itself (or
+  # found running when this process started), or msb failing to say, once
+  # per message.
+  defp log_checked(was, vm) do
+    cond do
+      was.status == :running and vm.status != :running and is_nil(was.busy) ->
+        ran = was.started_at && DateTime.diff(State.now(), was.started_at, :second)
+        Logger.warning("VM #{vm.name} stopped without MWT stopping it, after #{ran} s")
+
+      was.status != :running and vm.status == :running and is_nil(was.busy) ->
+        Logger.info("VM #{vm.name} found running: MWT takes it back")
+
+      vm.error != was.error and is_binary(vm.error) ->
+        Logger.warning("VM #{vm.name} check: #{String.slice(vm.error, 0, 300)}")
+
+      true ->
+        :ok
+    end
+  end
+
   @doc """
   Takes the result of a task that `vm_task/3`, `create/3`, `sync_memory_task/2` or `check/1` started.
   """
@@ -710,6 +733,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
       if vm.status == :running and state.vm.status != :running,
         do: reset_sync(state),
         else: state
+
+    log_checked(state.vm, vm)
 
     state
     |> State.change(:vm, fn _ -> vm end)
@@ -1083,6 +1108,11 @@ defmodule MWTClient.Sandbox.Server.Machine do
     # The image is loaded by the confined msb, which must be written.
     _ = Msb.write_launcher(state.username)
 
+    # Its output, which echoes your layer's lines, stays in the activity log.
+    Logger.info(
+      "image build #{ref} begun#{if Keyword.get(opts, :cache, true), do: "", else: ", without podman's cache"}"
+    )
+
     port =
       Port.open({:spawn_executable, MWTClient.Executable.find("bash")}, [
         :binary,
@@ -1097,6 +1127,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
       ])
 
     %{state | build: port}
+    |> Map.put(:build_began, System.monotonic_time(:millisecond))
     |> State.change(
       :image,
       &%{&1.image | building?: true, building: building, error: nil, log: []}

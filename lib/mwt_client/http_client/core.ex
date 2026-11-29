@@ -50,7 +50,7 @@ defmodule MWTClient.HttpClient.Core do
 
       {:error, error} ->
         Logger.warning(
-          "request failed method=#{method} host=#{inspect(host)} error=#{inspect(error.__struct__)} duration_ms=#{metadata.duration_ms} history_id=#{identifier}",
+          "request failed method=#{method} host=#{inspect(host)} error=#{inspect(error.__struct__)}#{reason(error)} duration_ms=#{metadata.duration_ms} history_id=#{identifier}",
           log_metadata
         )
     end
@@ -111,4 +111,9 @@ defmodule MWTClient.HttpClient.Core do
   end
 
   defp history_identifier(_identifier), do: :invalid_identifier
+
+  # A transport error's reason is an atom (`:econnrefused`, `:nxdomain`,
+  # `:timeout`) that says what the struct's name doesn't.
+  defp reason(%{reason: reason}) when is_atom(reason), do: " reason=#{reason}"
+  defp reason(_error), do: ""
 end

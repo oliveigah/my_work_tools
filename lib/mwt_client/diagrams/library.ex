@@ -34,6 +34,7 @@ defmodule MWTClient.Diagrams.Library do
 
   alias MWTClient.Accounts
   alias MWTClient.Diagrams.Diagram
+  alias MWTClient.Sealed
   alias MWTClient.Search
   alias MWTClient.Storage
   alias MWTClient.Storage.Legacy
@@ -185,7 +186,8 @@ defmodule MWTClient.Diagrams.Library do
     GenServer.call(Store.via(__MODULE__, username), {:rewrite, fun}, :infinity)
   end
 
-  defp call(username, request), do: GenServer.call(Store.via(__MODULE__, username), request)
+  defp call(username, request),
+    do: GenServer.call(Store.via(__MODULE__, username), Sealed.message(request))
 
   @columns """
   SELECT d.id, d.title, c.elements, d.created_at, d.updated_at, d.version, c.search_text
@@ -221,12 +223,18 @@ defmodule MWTClient.Diagrams.Library do
   @impl true
   def init(opts) do
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :diagrams)
     versions = Versions.open(username, @kind)
     import_legacy(username, Keyword.fetch!(opts, :key), versions)
     {:ok, %{username: username, versions: versions}}
   end
 
+  # What it is asked travels sealed (`MWTClient.Sealed`): a crash prints
+  # only which request it was.
   @impl true
+  def handle_call({:sealed, _tag, sealed}, from, state),
+    do: handle_call(Sealed.open(sealed), from, state)
+
   def handle_call({:save, id, attrs}, from, state) do
     attrs = Map.take(attrs, [:title, :elements])
 

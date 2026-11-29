@@ -21,6 +21,9 @@ defmodule MWTClient.Sandbox.Forwarder do
 
   use GenServer
 
+  require Logger
+
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Sandbox.Ports
 
   @doc "Opens the tunnel; its `:port` field is the port whose `{:exit_status, _}` says it closed."
@@ -43,7 +46,9 @@ defmodule MWTClient.Sandbox.Forwarder do
   module), `:tunnel_opts` (given to its `open/1`), and for tests
   `:reconnect_every`, `:retry_after`.
   """
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts),
+    # Its lines say whose VM, as its starter's do.
+    do: GenServer.start_link(__MODULE__, Keyword.put(opts, :log_metadata, Logger.metadata()))
 
   @doc "What listens in the VM now, as `MWTClient.Sandbox.Ports.parse/1` read it from its report."
   @spec listening(pid(), [Ports.listener()]) :: :ok
@@ -52,6 +57,7 @@ defmodule MWTClient.Sandbox.Forwarder do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    Logger.metadata(Keyword.get(opts, :log_metadata, []))
 
     state =
       Map.merge(@defaults, Map.new(Keyword.take(opts, Map.keys(@defaults))))
@@ -86,10 +92,17 @@ defmodule MWTClient.Sandbox.Forwarder do
   def handle_info(:connect, state) do
     case state.tunnel.open(state.tunnel_opts) do
       {:ok, conn} ->
+        if match?({:error, _}, state.status),
+          do: Logger.info("port forwarding: the tunnel is open again")
+
         state = %{state | conn: conn, said: "", status: :waiting}
         {:noreply, state |> apply_listeners() |> report()}
 
       {:error, message} ->
+        # It retries every few seconds: said when the reason changes.
+        if state.status != {:error, message},
+          do: Logger.warning("port forwarding: the tunnel didn't open: #{Redact.scrub(message)}")
+
         Process.send_after(self(), :connect, state.reconnect_every)
         {:noreply, report(%{state | status: {:error, message}})}
     end
@@ -110,6 +123,7 @@ defmodule MWTClient.Sandbox.Forwarder do
     said = state.said |> String.trim() |> String.split("\n") |> List.last()
     detail = if said in [nil, ""], do: "exit #{status}", else: said
 
+    Logger.warning("port forwarding: the tunnel closed (#{Redact.scrub(detail)})")
     Process.send_after(self(), :connect, state.reconnect_every)
 
     {:noreply,
@@ -175,6 +189,11 @@ defmodule MWTClient.Sandbox.Forwarder do
 
               {:error, message} ->
                 reason = why_not(acc.address, port, message)
+
+                # Tried again a while later: said when it first fails.
+                unless acc.failed[port],
+                  do: Logger.warning("port #{port} not forwarded: #{Redact.scrub(reason)}")
+
                 %{acc | failed: Map.put(acc.failed, port, {target, reason, now})}
             end
         end

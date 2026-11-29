@@ -288,8 +288,9 @@ defmodule MWTClient.Sandbox.Browser do
             {program, args} = command_line(opener, url, MWTClient.Executable.find("setsid"))
             # xdg-open hands the URL to the browser and returns; one that
             # starts the browser may stay with it, so it isn't waited on.
-            Task.start(fn -> System.cmd(program, args, stderr_to_stdout: true) end)
-            :ok
+            MWTClient.LogFile.run_detached("xdg-open, opening a URL from the VM", program, args,
+              said?: false
+            )
         end
 
       fun ->

@@ -101,8 +101,7 @@ defmodule MWTClient.Sandbox.Zed do
       {program, args} = command_line(zed, args, MWTClient.Executable.find("setsid"))
       # Zed's command hands the address to Zed and returns; one that starts
       # Zed stays with it, so it is not waited on.
-      Task.start(fn -> System.cmd(program, args, stderr_to_stdout: true) end)
-      :ok
+      MWTClient.LogFile.run_detached("zed, opening #{folder}", program, args)
     end
   end
 

@@ -78,6 +78,8 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
 
   require Logger
 
+  alias MWTClient.LogFile
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Sandbox.{Destinations, Gate, Roots, Routes, Server}
   alias MWTClient.Sandbox.Egress.{Driver, Scanner}
   alias MWTClient.Sandbox.Egress.Driver.{Http1, Raw}
@@ -143,6 +145,7 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   """
   def run(client, username, options \\ []) do
     started = System.monotonic_time(:millisecond)
+    LogFile.tag(username, :sandbox)
     join(username)
     connect_by = within(Keyword.get(options, :head_within, @connect_within))
 
@@ -235,14 +238,28 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
         :gen_tcp.close(client)
     end
   rescue
+    # A bug on the network path: what and where, never the message, which
+    # may print the request it was reading.
     error ->
-      Logger.debug("sandbox connection ended: #{Exception.message(error)}", system: :sandbox)
+      Logger.error("sandbox connection crashed: #{Redact.crash(:error, error, __STACKTRACE__)}",
+        system: :sandbox
+      )
+
       :gen_tcp.close(client)
   catch
     :exit, reason ->
-      Logger.debug("sandbox connection ended: #{inspect(reason)}", system: :sandbox)
+      log_exit(reason)
       :gen_tcp.close(client)
   end
+
+  # The server it asked went away as the identity locked: expected. Any
+  # other exit (a call that timed out, a crash) is worth a line.
+  defp log_exit(reason) when reason in [:normal, :shutdown], do: :ok
+  defp log_exit({why, {_mod, _fun, _args}}) when why in [:noproc, :normal, :shutdown], do: :ok
+  defp log_exit({{:shutdown, _}, {_mod, _fun, _args}}), do: :ok
+
+  defp log_exit(reason),
+    do: Logger.warning("sandbox connection ended: #{Redact.words(reason)}", system: :sandbox)
 
   # Joins the connections isolating the VM closes. An MWT started before
   # the registry, with this code loaded since, has none to join.
@@ -883,7 +900,6 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
     %{vm: vm, link: link, judging: judging} = core
 
     if waiting_for_nothing?(core) do
-      Logger.debug("sandbox connection ended: its driver waits for nothing", system: :sandbox)
       stop(core)
     else
       receive do
@@ -1157,7 +1173,11 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
     core = %{core | judging: judging}
 
     case verdict do
-      {:exit, _reason} ->
+      {:exit, reason} ->
+        Logger.warning("sandbox request #{request.id} got no verdict: #{Redact.words(reason)}",
+          system: :sandbox
+        )
+
         {:stop, core}
 
       {:forward, replace, scan} ->

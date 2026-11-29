@@ -10,6 +10,8 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   (`MWTClient.Sandbox.Server.State`).
   """
 
+  require Logger
+
   alias MWTClient.Sandbox.{
     Approval,
     Decision,
@@ -104,6 +106,12 @@ defmodule MWTClient.Sandbox.Server.Approvals do
         {:request, _request} -> Values.deny(429, "mwt_too_many_waiting", message, grant)
         {:network_request, _request} -> Values.deny(429, "mwt_too_many_waiting", message, grant)
       end
+    )
+
+    MWTClient.LogFile.now_and_then(
+      {__MODULE__, :too_many, state.username},
+      :warning,
+      "sandbox asks refused: too many wait (#{why})"
     )
 
     State.log(state, event_for(approval, :refused, why))
@@ -1103,6 +1111,16 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   Marks an approval decided. The history keeps the last 100, and a command still running stays in sight whatever is decided meanwhile.
   """
   def settle(state, approval, status, decision) do
+    # Which ask, of what kind, under which grant, how it ended and after
+    # how long: what it asked for (a host, a script) stays in the activity
+    # log, which is encrypted.
+    waited = approval.requested_at && DateTime.diff(State.now(), approval.requested_at, :second)
+
+    Logger.log(
+      if(status in [:timed_out, :isolated], do: :warning, else: :info),
+      "sandbox ask #{approval.id} (#{approval.kind}#{if approval.grant_id, do: ", grant #{approval.grant_id}"}) #{status} after #{waited} s"
+    )
+
     approval = %{approval | status: status, decision: decision, decided_at: State.now()}
     state = State.keep_approval(state, approval)
 

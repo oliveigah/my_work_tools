@@ -26,6 +26,7 @@ defmodule MWTClient.Sandbox.Egress do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Sandbox.Egress.Tcp
   alias MWTClient.Sandbox.Peer
   alias MWTClient.Sandbox.Server
@@ -62,6 +63,7 @@ defmodule MWTClient.Sandbox.Egress do
   @impl true
   def init(username) do
     Process.flag(:trap_exit, true)
+    MWTClient.LogFile.tag(username, :sandbox)
     send(self(), :listen)
     {:ok, %{username: username, socket: nil, acceptor: nil}}
   end
@@ -99,7 +101,8 @@ defmodule MWTClient.Sandbox.Egress do
     end
   end
 
-  def handle_info({:EXIT, pid, _reason}, %{acceptor: pid} = state) do
+  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state) do
+    Logger.error("sandbox proxy stopped accepting: #{Redact.words(reason)}; listening again")
     {:noreply, state |> close() |> tap(fn _ -> send(self(), :listen) end)}
   end
 
@@ -162,6 +165,11 @@ defmodule MWTClient.Sandbox.Egress do
     if said_at && now - said_at < @said_every do
       said_at
     else
+      Logger.warning("sandbox proxy full (#{limit} connections): refusing more",
+        user: username,
+        system: :sandbox
+      )
+
       Server.cast(
         username,
         {:log,

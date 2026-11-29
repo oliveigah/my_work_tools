@@ -95,6 +95,38 @@ per page, not per file); a data key that leaked, since it never rotates.
 - **Backups are another thing:** copies of one identity's databases,
   which no other identity imports.
 
+### The log
+
+**One log for the app, `~/.mwt_client/logs/mwt.log`, in the clear,**
+for whoever must find out afterwards what MWT did and why something
+failed. It belongs to no identity, so it is written before anyone
+unlocks and after everyone locks, and it can't be encrypted.
+
+- **What happened, never what you keep.** It holds what MWT did (an
+  identity unlocked, a database opened and migrated, the VM started,
+  a handoff landed, an update installed), how long each took, and what
+  failed, each line tagged with the identity and the part of MWT. It
+  never holds a note, a body, a credential, a handoff's title, nor what
+  the VM reaches: that is the activity log's, in `journal.db`.
+- **Reports are redacted before they are written.** Erlang's crash and
+  supervisor reports carry what a process held: a server's last message,
+  a child's start arguments (an identity's key), a frame's arguments, the
+  term a match failed on. `MWTClient.LogFile.Redact` keeps their shape
+  and hides every text in them, so a report still says what crashed,
+  where, and in what kind of message; an error keeps its words. A line MWT
+  writes itself logs the kind of thing and its id, and a reason in words.
+- **A known secret is never written, wherever it shows.** Every value the
+  sandbox holds (credentials, what grants mint, what MWT signs) is
+  published as it changes, in the forms services quote it in, and the
+  log's formatter writes `#secret<its name>` in its place in every line,
+  the console's too. Content travels between processes sealed
+  (`MWTClient.Sealed`), so a crash prints which request it was, not what
+  it carried.
+- **Its settings are the app's** (Storage, in Preferences): how much it
+  records, for how many days and in how many MB. Detailed raises MWT's own
+  modules to debug, never Phoenix's or LiveView's, whose debug lines carry
+  each event's parameters.
+
 ## The Agent Sandbox
 
 Agents work in a [microsandbox](https://github.com/superradcompany/microsandbox)

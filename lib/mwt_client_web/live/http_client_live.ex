@@ -16,6 +16,7 @@ defmodule MWTClientWeb.HttpClientLive do
   alias MWTClient.HttpClient.Resources
   alias MWTClient.HttpClient.Translation
   alias MWTClient.HttpClient.Utils
+  alias MWTClient.LogFile
   alias MWTClient.Preferences
   alias MWTClient.Places
   alias MWTClient.Tools
@@ -1994,7 +1995,8 @@ defmodule MWTClientWeb.HttpClientLive do
   end
 
   @impl true
-  def handle_async({:open_history, _identifier}, {:exit, _reason}, socket) do
+  def handle_async({:open_history, _identifier}, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "opening a history entry", reason)
     {:noreply, put_flash(socket, :error, "Could not open the history entry")}
   end
 

@@ -311,6 +311,13 @@ defmodule MWTClient.Sandbox.Server.Firewall do
         # from zero.
         rule = incident.rule
         key = Map.get(incident, :key)
+
+        # The destination stays in the activity log, which is encrypted.
+        Logger.info(
+          "sandbox VM isolation released after #{DateTime.diff(State.now(), incident.at, :second)} s" <>
+            if(entry, do: ", its destination now an exception to the rule", else: "")
+        )
+
         :ok = Watch.forget(state.username, rule, key)
         Notifications.withdraw(state.username, {:sandbox_firewall, :isolated})
         Gate.untrip(state.username)

@@ -356,7 +356,17 @@ defmodule MWTClient.Sandbox.Server.State do
   Runs `fun` in a task whose result comes back to the server as a message, remembered under `purpose`.
   """
   def task(state, purpose, fun) do
-    %Task{ref: ref, pid: pid} = Task.Supervisor.async_nolink(@tasks, fun)
+    # The task's lines, and its crash report, say whose it is.
+    metadata = Logger.metadata()
+
+    %Task{ref: ref, pid: pid} =
+      Task.Supervisor.async_nolink(@tasks, fn ->
+        Logger.metadata(metadata)
+        fun.()
+      end)
+
+    if match?({:vm, _action}, purpose),
+      do: Logger.info("VM #{elem(purpose, 1)} begun", user: state.username, system: :sandbox)
 
     # Which process runs each, so that locking MWT can end a VM action under
     # way (`Machine.shut_down/1`). Those of tasks already ended go here.
@@ -366,8 +376,43 @@ defmodule MWTClient.Sandbox.Server.State do
       |> Map.take(Map.keys(state.tasks))
       |> Map.put(ref, pid)
 
-    %{state | tasks: Map.put(state.tasks, ref, purpose)} |> Map.put(:task_pids, pids)
+    began =
+      state
+      |> Map.get(:task_began, %{})
+      |> Map.take(Map.keys(state.tasks))
+      |> Map.put(ref, System.monotonic_time(:millisecond))
+
+    %{state | tasks: Map.put(state.tasks, ref, purpose)}
+    |> Map.put(:task_pids, pids)
+    |> Map.put(:task_began, began)
   end
+
+  @doc "How long the task `ref` started by `task/3` has run, in milliseconds, or nil."
+  def task_ms(state, ref) do
+    case state |> Map.get(:task_began, %{}) |> Map.get(ref) do
+      nil -> nil
+      began -> System.monotonic_time(:millisecond) - began
+    end
+  end
+
+  @doc """
+  A task's purpose in words for the log: its tag, with the id it carries
+  when that is a plain one (`"command 3f9a"`), never the data some carry.
+  """
+  def purpose_words(purpose) when is_atom(purpose), do: Atom.to_string(purpose)
+
+  def purpose_words(purpose) when is_tuple(purpose) do
+    case Tuple.to_list(purpose) do
+      [tag, id | _] when is_atom(tag) and (is_atom(id) or is_integer(id)) -> "#{tag} #{id}"
+      [tag, id | _] when is_atom(tag) and is_binary(id) -> "#{tag} #{plain_id(id)}"
+      [tag | _] when is_atom(tag) -> Atom.to_string(tag)
+      _other -> "task"
+    end
+  end
+
+  def purpose_words(_purpose), do: "task"
+
+  defp plain_id(id), do: if(id =~ ~r/\A[\w.:-]{1,64}\z/, do: id, else: "…")
 
   @doc "The process running the task `ref` started by `task/3`, or nil."
   def task_pid(state, ref), do: state |> Map.get(:task_pids, %{}) |> Map.get(ref)

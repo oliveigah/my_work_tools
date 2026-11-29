@@ -18,6 +18,7 @@ defmodule MWTClient.Transfer do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Transfer.Archive
   alias MWTClient.Transfer.Plan
   alias MWTClient.Vault.Keyring
@@ -158,7 +159,7 @@ defmodule MWTClient.Transfer do
 
       {:error, reason} ->
         Logger.warning(
-          "#{operation} failed subject=#{inspect(subject)} reason=#{inspect(reason)}",
+          "#{operation} failed subject=#{inspect(subject)} reason=#{Redact.words(reason)}",
           metadata
         )
     end
@@ -297,7 +298,8 @@ defmodule MWTClient.Transfer do
 
         {:error, reason} ->
           Logger.error(
-            "could not put #{section.label} back after a failed import: #{inspect(reason)}",
+            "could not put #{section.label} back after a failed import: #{Redact.words(reason)}",
+            user: username,
             system: :transfer
           )
       end
@@ -306,18 +308,21 @@ defmodule MWTClient.Transfer do
 
   # A participant that raises or exits counts as one that returned an error.
   # Crashing out instead would skip putting back what was already written.
+  # What it logs is where it failed, never the section's data the
+  # exception or the exit may carry.
   defp call(fun) do
     fun.()
   rescue
     exception ->
-      Logger.error(Exception.format(:error, exception, __STACKTRACE__), system: :transfer)
-      {:error, exception}
-  catch
-    :exit, reason ->
-      Logger.error("transfer participant exited: #{Exception.format_exit(reason)}",
+      Logger.error(
+        "transfer participant raised: #{Redact.crash(:error, exception, __STACKTRACE__)}",
         system: :transfer
       )
 
+      {:error, exception}
+  catch
+    :exit, reason ->
+      Logger.error("transfer participant exited: #{Redact.words(reason)}", system: :transfer)
       {:error, {:exit, reason}}
   end
 

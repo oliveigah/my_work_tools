@@ -15,6 +15,7 @@ defmodule MWTClient.HttpClient.Requests do
   alias MWTClient.Accounts
   alias MWTClient.HttpClient.Core
   alias MWTClient.HttpClient.Translation
+  alias MWTClient.Sealed
   alias MWTClient.Vault.Store
 
   @task_supervisor MWTClient.HttpClient.TaskSupervisor
@@ -36,7 +37,10 @@ defmodule MWTClient.HttpClient.Requests do
           :ok | {:error, :already_running}
   def start(username, request_id, %Req.Request{} = request, metadata)
       when is_binary(request_id) do
-    GenServer.call(Store.via(__MODULE__, username), {:start, request_id, request, metadata})
+    GenServer.call(
+      Store.via(__MODULE__, username),
+      Sealed.message({:start, request_id, request, metadata})
+    )
   end
 
   @doc "Cancels one request without affecting requests in other tabs."
@@ -70,10 +74,17 @@ defmodule MWTClient.HttpClient.Requests do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
-    {:ok, %{username: Keyword.fetch!(opts, :username), requests: %{}, refs: %{}, ended: []}}
+    username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :http_client)
+    {:ok, %{username: username, requests: %{}, refs: %{}, ended: []}}
   end
 
+  # What it is asked travels sealed (`MWTClient.Sealed`): a crash prints
+  # only which request it was.
   @impl true
+  def handle_call({:sealed, _tag, sealed}, from, state),
+    do: handle_call(Sealed.open(sealed), from, state)
+
   def handle_call({:start, request_id, request, metadata}, _from, state) do
     if Map.has_key?(state.requests, request_id) do
       {:reply, {:error, :already_running}, state}

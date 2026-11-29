@@ -213,6 +213,7 @@ defmodule MWTClient.Sandbox.Dns do
   @impl true
   def init(username) do
     Process.flag(:trap_exit, true)
+    MWTClient.LogFile.tag(username, :sandbox)
     Sockets.ensure!(username)
     path = path(username)
     File.rm(path)
@@ -298,6 +299,7 @@ defmodule MWTClient.Sandbox.Dns do
       {:ok, name, type, query} ->
         screened(username, query, name, type, seen, fn way, decided ->
           result = forward(query, way)
+          resolver_failed(result, username, way)
           :ok = note(username, seen, name, type, nil, answered(result, name, type, way), decided)
           result
         end)
@@ -312,6 +314,22 @@ defmodule MWTClient.Sandbox.Dns do
         :error
     end
   end
+
+  # A resolver that doesn't answer leaves the VM without names: once a
+  # minute, by resolver, never the name asked (the activity log has it).
+  defp resolver_failed({:error, reason}, username, way) do
+    {address, port} = {elem(way, 0), elem(way, 1)}
+
+    MWTClient.LogFile.now_and_then(
+      {__MODULE__, username, address},
+      :warning,
+      "sandbox DNS: the resolver #{:inet.ntoa(address)}:#{port} failed: #{MWTClient.LogFile.Redact.words(reason)}",
+      user: username,
+      system: :sandbox
+    )
+  end
+
+  defp resolver_failed(_result, _username, _way), do: :ok
 
   # The answer to a message that isn't a query: its id and operation, and
   # `rcode`, with no sections.

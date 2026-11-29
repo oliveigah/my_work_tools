@@ -1,6 +1,9 @@
 defmodule MWTClient.MCP.Protocol do
   @moduledoc "The JSON-RPC methods for MWT's stateless MCP server."
 
+  require Logger
+
+  alias MWTClient.LogFile.Redact
   alias MWTClient.MCP.{Caller, Guides, Tools}
 
   @versions ~w(2025-11-25 2025-06-18 2025-03-26)
@@ -129,15 +132,34 @@ defmodule MWTClient.MCP.Protocol do
 
   defp dispatch(id, "tools/call", %{"name" => name} = params, caller)
        when is_binary(name) do
+    started = System.monotonic_time(:millisecond)
+
     case Tools.call(name, Map.get(params, "arguments", %{}), caller) do
-      {:ok, output} -> result(id, output)
-      {:error, :unknown_tool} -> error(id, -32602, "Unknown MWT tool.")
+      {:ok, output} ->
+        outcome = if output["isError"], do: "refused or failed", else: "done"
+        logged(caller, :info, "MCP tool #{name} #{outcome} in #{ms(started)} ms")
+        result(id, output)
+
+      {:error, :unknown_tool} ->
+        error(id, -32602, "Unknown MWT tool.")
     end
   rescue
-    ArgumentError -> error(id, -32603, "The tool could not process this input.")
-    RuntimeError -> error(id, -32000, "The vault is unavailable. Unlock MWT and reconnect.")
+    # The agent hears a short reason; the log, what failed and where (never
+    # the message, which may hold the arguments: a note's text).
+    error in [ArgumentError, RuntimeError] ->
+      logged(
+        caller,
+        :warning,
+        "MCP tool #{name} failed: #{Redact.crash(:error, error, __STACKTRACE__)}"
+      )
+
+      if is_struct(error, ArgumentError),
+        do: error(id, -32603, "The tool could not process this input."),
+        else: error(id, -32000, "The vault is unavailable. Unlock MWT and reconnect.")
   catch
-    :exit, _reason -> error(id, -32000, "The vault is unavailable. Unlock MWT and reconnect.")
+    :exit, reason ->
+      logged(caller, :warning, "MCP tool #{name} failed: #{Redact.words(reason)}")
+      error(id, -32000, "The vault is unavailable. Unlock MWT and reconnect.")
   end
 
   defp dispatch(id, "tools/call", _params, _caller),
@@ -147,4 +169,9 @@ defmodule MWTClient.MCP.Protocol do
     do: error(id, -32601, "Method not found.")
 
   defp result(id, result), do: %{"jsonrpc" => "2.0", "id" => id, "result" => result}
+
+  defp logged(caller, level, message),
+    do: Logger.log(level, message, user: caller.username, system: :mcp)
+
+  defp ms(started), do: System.monotonic_time(:millisecond) - started
 end

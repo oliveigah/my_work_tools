@@ -212,7 +212,7 @@ defmodule MWTClient.Updates do
         {:error, "No MWT release is published yet."}
 
       other ->
-        Logger.info("MWT release check unavailable: #{inspect(other, limit: 5)}")
+        Logger.info("MWT release check unavailable: #{response_words(other)}")
         {:error, "Could not check for updates. Please try again."}
     end
   end
@@ -285,7 +285,7 @@ defmodule MWTClient.Updates do
     do: "The downloaded package isn't MWT #{release.version}, so it wasn't installed."
 
   defp download_error({:download, other}, _release) do
-    Logger.info("MWT update download failed: #{inspect(other, limit: 5)}")
+    Logger.warning("MWT update download failed: #{response_words(other)}")
     "The update could not be downloaded. Please try again."
   end
 
@@ -506,6 +506,7 @@ defmodule MWTClient.Updates do
 
   def handle_info({ref, {:read, {:ok, package}}}, %{task: ref} = state) do
     Process.demonitor(ref, [:flush])
+    Logger.info("MWT update #{state.release && state.release.version} downloaded and verified")
     {:noreply, publish(%{state | status: :ready, package: package, task: nil})}
   end
 
@@ -516,16 +517,18 @@ defmodule MWTClient.Updates do
 
   def handle_info({ref, {:install, :ok}}, %{task: ref} = state) do
     Process.demonitor(ref, [:flush])
+    Logger.info("MWT update installed: it runs at the next start")
     {:noreply, publish(%{drop_package(state) | status: :installed, release: nil, task: nil})}
   end
 
   def handle_info({ref, {:install, {:error, message}}}, %{task: ref} = state) do
     Process.demonitor(ref, [:flush])
+    Logger.warning("MWT update not installed: #{message}")
     {:noreply, publish(%{state | status: :ready, message: message, task: nil})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: ref} = state) do
-    Logger.warning("MWT update task stopped: #{inspect(reason)}")
+    Logger.warning("MWT update task stopped: #{MWTClient.LogFile.Redact.words(reason)}")
     state = %{state | task: nil}
 
     case state.status do
@@ -580,16 +583,17 @@ defmodule MWTClient.Updates do
   defp checked(%{quiet: true} = state, {:ok, release}) do
     if release.version == state.dismissed,
       do: %{state | quiet: false},
-      else: publish(%{state | quiet: false, status: :available, release: release, message: nil})
+      else: available(%{state | quiet: false}, release)
   end
 
   defp checked(%{quiet: true} = state, other) do
-    if other != :current, do: Logger.info("MWT quiet update check: #{inspect(other)}")
+    if other != :current,
+      do: Logger.info("MWT quiet update check: #{MWTClient.LogFile.Redact.words(other)}")
+
     %{state | quiet: false}
   end
 
-  defp checked(state, {:ok, release}),
-    do: publish(%{state | status: :available, release: release, message: nil})
+  defp checked(state, {:ok, release}), do: available(state, release)
 
   defp checked(state, :current) do
     message = "MWT #{current_version()} is the latest."
@@ -677,8 +681,10 @@ defmodule MWTClient.Updates do
       nil ->
         {:error, "The system package installer is unavailable."}
 
-      {output, _exit_code} ->
-        Logger.warning("MWT package install failed: #{String.slice(output, -2000, 2000)}")
+      {output, exit_code} ->
+        Logger.warning(
+          "MWT package install with #{manager} failed (exit #{exit_code}): #{String.slice(output, -2000, 2000)}"
+        )
 
         {:error,
          "The system did not install the update. Check the authentication prompt and try again."}
@@ -693,9 +699,22 @@ defmodule MWTClient.Updates do
     |> Base.encode16(case: :lower)
   end
 
+  # Every update error ends here; the messages are MWT's own.
   defp show_error(state, message) do
+    Logger.warning("MWT update: #{message}")
+
     publish(%{drop_package(state) | status: :error, release: nil, message: message})
   end
+
+  defp available(state, release) do
+    Logger.info("MWT #{release.version} is available (this is #{current_version()})")
+    publish(%{state | status: :available, release: release, message: nil})
+  end
+
+  # What came back instead of a release, without its body: an error page.
+  defp response_words({:ok, %Req.Response{status: status}}), do: "HTTP #{status}"
+  defp response_words({:error, %{__exception__: true} = error}), do: Exception.message(error)
+  defp response_words(other), do: MWTClient.LogFile.Redact.words(other)
 
   defp drop_package(%{package: nil} = state), do: state
 

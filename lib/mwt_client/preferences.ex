@@ -23,6 +23,13 @@ defmodule MWTClient.Preferences do
   @spec all() :: map()
   def all, do: GenServer.call(__MODULE__, :all)
 
+  @doc """
+  Every stored preference, defaults included, read from the file without
+  the server: for what runs before it starts (`MWTClient.LogFile`).
+  """
+  @spec from_file() :: map()
+  def from_file, do: read(path())
+
   @doc "Reads one preference."
   @spec get(String.t()) :: term()
   def get(key), do: Map.get(all(), key)

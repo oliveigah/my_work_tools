@@ -124,7 +124,8 @@ defmodule MWTClient.Storage.Legacy do
     [{_record, why} | _rest] = failed
 
     Logger.warning(
-      "#{length(failed)} records of #{file} could not be imported (the first: #{String.slice(why, 0, 200)}); kept as legacy/#{name}",
+      # Why the first failed is on the Storage page: its words may quote the record.
+      "#{length(failed)} records of #{file} could not be imported; kept as legacy/#{name}",
       user: username,
       system: system
     )

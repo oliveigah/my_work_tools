@@ -17,6 +17,7 @@ defmodule MWTClientWeb.SandboxLive do
 
   import MWTClientWeb.SandboxLive.Components
 
+  alias MWTClient.LogFile
   alias MWTClient.Sandbox
 
   alias MWTClient.Sandbox.{
@@ -3100,6 +3101,8 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_async(:console, {:exit, {:shutdown, :cancel}}, socket), do: {:noreply, socket}
 
   def handle_async(:console, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "the console's command", reason)
+
     {:noreply,
      assign(socket, console_running: nil, console_error: "It stopped: #{inspect(reason)}")}
   end
@@ -3107,10 +3110,12 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_async(:leftovers, {:ok, result}, socket),
     do: {:noreply, assign(socket, :leftovers, result)}
 
-  def handle_async(:leftovers, {:exit, reason}, socket),
-    do:
-      {:noreply,
-       assign(socket, :leftovers, {:error, "Looking at the VM failed: #{inspect(reason)}"})}
+  def handle_async(:leftovers, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "looking for leftovers", reason)
+
+    {:noreply,
+     assign(socket, :leftovers, {:error, "Looking at the VM failed: #{inspect(reason)}"})}
+  end
 
   # The clones are synced: the page is read again, slots and projects left
   # in the VM too. A sync that failed says so in each project's clone line.
@@ -3127,6 +3132,7 @@ defmodule MWTClientWeb.SandboxLive do
 
   # The last read stays; a panel still reading says the read failed.
   def handle_async(:project_checkouts, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "reading the worktree slots", reason)
     failed = {:error, "Reading the worktree slots failed: #{inspect(reason)}"}
 
     {:noreply,

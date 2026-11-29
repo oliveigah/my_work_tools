@@ -24,6 +24,8 @@ defmodule MWTClient.Sandbox.Projects do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
+
   alias MWTClient.Sandbox.{
     Discovery,
     Guest,
@@ -651,7 +653,10 @@ defmodule MWTClient.Sandbox.Projects do
         :ok
 
       {:error, reason} ->
-        Logger.warning("#{project.name}: task branches not pruned: #{inspect(reason)}")
+        Logger.warning("#{project.name}: task branches not pruned: #{Redact.words(reason)}",
+          user: username,
+          system: :sandbox
+        )
     end
   end
 

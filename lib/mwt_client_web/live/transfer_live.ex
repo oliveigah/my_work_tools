@@ -12,6 +12,7 @@ defmodule MWTClientWeb.TransferLive do
   use MWTClientWeb, :live_view
 
   alias MWTClient.HttpClient.Utils
+  alias MWTClient.LogFile
   alias MWTClient.Transfer
 
   @impl true
@@ -684,7 +685,8 @@ defmodule MWTClientWeb.TransferLive do
     {:noreply, socket |> assign(:exporting, false) |> assign(:export_error, message(reason))}
   end
 
-  def handle_async(:export, {:exit, _reason}, socket) do
+  def handle_async(:export, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "exporting", reason)
     {:noreply, socket |> assign(:exporting, false) |> assign(:export_error, crashed("exporting"))}
   end
 
@@ -711,7 +713,8 @@ defmodule MWTClientWeb.TransferLive do
     {:noreply, socket |> assign(:reading, false) |> assign(:import_error, message(reason))}
   end
 
-  def handle_async({:read, _custom?}, {:exit, _reason}, socket) do
+  def handle_async({:read, _custom?}, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "reading an archive", reason)
     {:noreply, socket |> assign(:reading, false) |> assign(:import_error, crashed("opening"))}
   end
 
@@ -732,7 +735,8 @@ defmodule MWTClientWeb.TransferLive do
     {:noreply, socket |> assign(:importing, false) |> assign(:import_error, message(reason))}
   end
 
-  def handle_async(:import, {:exit, _reason}, socket) do
+  def handle_async(:import, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "importing", reason)
     {:noreply, socket |> assign(:importing, false) |> assign(:import_error, crashed("importing"))}
   end
 

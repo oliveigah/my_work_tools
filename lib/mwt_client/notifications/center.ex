@@ -366,7 +366,7 @@ defmodule MWTClient.Notifications.Center do
   defp connect(state) do
     case Connection.start_link(owner: self(), address: state.address) do
       {:ok, conn} -> ready(%{state | conn: conn}, conn)
-      {:error, reason} -> retry(%{state | status: {:unavailable, describe(reason)}})
+      {:error, reason} -> retry(became(state, {:unavailable, describe(reason)}))
     end
   end
 
@@ -375,12 +375,26 @@ defmodule MWTClient.Notifications.Center do
   defp ready(state, conn) do
     case server_information(conn) do
       {:ok, sender, info} ->
-        state = %{state | service: sender, status: {:connected, info}}
+        state = became(%{state | service: sender}, {:connected, info})
         state |> pending() |> Enum.reduce(state, &deliver(&2, &1))
 
       {:error, reason} ->
-        retry(%{state | status: {:unavailable, reason}})
+        retry(became(state, {:unavailable, reason}))
     end
+  end
+
+  # Each change of how desktop notifications are, once: MWT retries every
+  # little while.
+  defp became(%{status: status} = state, status), do: state
+
+  defp became(state, {:connected, info} = status) do
+    Logger.info("Desktop notifications: #{info.name} #{info.version} (#{info.vendor})")
+    %{state | status: status}
+  end
+
+  defp became(state, {:unavailable, why} = status) do
+    Logger.warning("Desktop notifications unavailable: #{why}")
+    %{state | status: status}
   end
 
   defp server_information(conn) do
@@ -424,7 +438,7 @@ defmodule MWTClient.Notifications.Center do
 
       {:error, reason} ->
         Logger.warning("Desktop notification not shown: #{inspect(reason)}")
-        retry(%{state | status: {:unavailable, describe(reason)}})
+        retry(became(state, {:unavailable, describe(reason)}))
     end
   end
 

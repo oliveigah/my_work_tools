@@ -7,6 +7,8 @@ defmodule MWTClient.Sandbox.Server.Grants do
   Runs in the server's process (`MWTClient.Sandbox.Server.State`).
   """
 
+  require Logger
+
   alias MWTClient.Sandbox.Decision
 
   alias MWTClient.Sandbox.{
@@ -1489,12 +1491,32 @@ defmodule MWTClient.Sandbox.Server.Grants do
   """
   def close_ended(state) do
     live = live(state)
+    was = Map.get(state, :live, MapSet.new())
 
-    for id <- MapSet.difference(Map.get(state, :live, MapSet.new()), live),
-        {pid, _} <- connections(state.username, id),
-        do: Process.exit(pid, :kill)
+    for id <- MapSet.difference(live, was), do: Logger.info("grant #{id} live")
+
+    for id <- MapSet.difference(was, live) do
+      closed = connections(state.username, id)
+      Enum.each(closed, fn {pid, _} -> Process.exit(pid, :kill) end)
+
+      Logger.info(
+        "grant #{id} no longer live (#{why_ended(state, id)}): #{length(closed)} connections closed"
+      )
+    end
 
     Map.put(state, :live, live)
+  end
+
+  # Why a grant that was live isn't now, in a word.
+  defp why_ended(state, id) do
+    grant = Enum.find(state.grants, &(&1.id == id))
+
+    cond do
+      Firewall.isolated?(state) -> "the VM is isolated"
+      is_nil(grant) -> "removed"
+      Map.has_key?(Map.get(state, :locks, %{}), Grant.resource(grant)) -> "its resource is locked"
+      true -> "off or ended"
+    end
   end
 
   @doc """

@@ -16,6 +16,8 @@ defmodule MWTClient.Sandbox.MemoryControl do
   is always available when the host also needs memory.
   """
 
+  require Logger
+
   alias MWTClient.Sandbox.{Bubble, Msb}
   alias MWTClient.Sandbox.Msb.Commands
 
@@ -118,9 +120,29 @@ defmodule MWTClient.Sandbox.MemoryControl do
       Map.put(limits, :error, nil)
     else
       case Bubble.resize_memory(username, next) do
-        {:ok, _output} -> %{limits | target_mib: next} |> Map.put(:error, nil)
-        {:error, reason} -> Map.put(limits, :error, reason)
+        {:ok, _output} ->
+          Logger.info(
+            "VM memory target #{limits.target_mib} → #{next} MiB (the VM has #{mib(guest[:available])} MiB free, this machine #{mib(host[:available])})",
+            user: username,
+            system: :sandbox
+          )
+
+          %{limits | target_mib: next} |> Map.put(:error, nil)
+
+        {:error, reason} ->
+          MWTClient.LogFile.now_and_then(
+            {__MODULE__, username},
+            :warning,
+            "VM memory target #{limits.target_mib} → #{next} MiB failed: #{MWTClient.LogFile.Redact.scrub(to_string(reason))}",
+            user: username,
+            system: :sandbox
+          )
+
+          Map.put(limits, :error, reason)
       end
     end
   end
+
+  defp mib(bytes) when is_integer(bytes), do: div(bytes, @mib)
+  defp mib(_unknown), do: "?"
 end

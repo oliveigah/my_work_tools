@@ -15,9 +15,12 @@ defmodule MWTClientWeb.Endpoint do
 
   # The accepted origins are pinned in config/runtime.exs, where the port is
   # known.
+  # Each page load and LiveView connection is a request and a socket
+  # connected, several lines each at Phoenix's default level, which in a
+  # desktop app say nothing a crash report doesn't: debug, for development.
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session_options]],
-    longpoll: [connect_info: [session: @session_options]]
+    websocket: [connect_info: [session: @session_options], log: :debug],
+    longpoll: [connect_info: [session: @session_options], log: :debug]
 
   # Serve at "/" the static files from "priv/static" directory.
   #
@@ -44,7 +47,7 @@ defmodule MWTClientWeb.Endpoint do
     cookie_key: "request_logger"
 
   plug Plug.RequestId
-  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: :debug
 
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],

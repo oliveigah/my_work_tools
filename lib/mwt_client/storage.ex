@@ -86,6 +86,7 @@ defmodule MWTClient.Storage do
   @impl true
   def init(opts) do
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :storage)
 
     case Accounts.data_key(username, Keyword.fetch!(opts, :key)) do
       {:ok, data_key, storage} ->

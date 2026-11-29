@@ -122,6 +122,8 @@ defmodule MWTClient.Sandbox.Gate do
     else
       version = (Map.get(state, :gate_version) || 0) + 1
       forms = Values.value_forms(state)
+      # Wherever one shows in MWT's log, it is written as its name.
+      MWTClient.LogFile.known(state.username, for({{:value, name}, f} <- forms, do: {name, f}))
       made = state |> Map.get(:made, %{}) |> Map.values() |> Enum.map(&Made.unvalued/1)
 
       placeholders =
@@ -200,6 +202,7 @@ defmodule MWTClient.Sandbox.Gate do
 
   @doc "Forgets everything of `username`'s: their sandbox is gone, and so is what it allowed."
   def forget(username) do
+    MWTClient.LogFile.known(username, [])
     :ets.match_delete(@table, {{username, :_}, :_})
     :ets.match_delete(@table, {{username, :leaf, :_}, :_})
     :ets.match_delete(@table, {{username, :answered, :_}, :_})

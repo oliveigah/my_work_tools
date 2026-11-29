@@ -12,6 +12,8 @@ defmodule MWTClient.Sandbox.Handoffs do
   which must be running (`MWTClient.Sandbox.Projects.guest/2`).
   """
 
+  alias MWTClient.LogFile.Redact
+
   alias MWTClient.Sandbox.{
     Accept,
     CatchUp,
@@ -63,8 +65,36 @@ defmodule MWTClient.Sandbox.Handoffs do
   """
   @spec open(String.t(), map()) :: {:ok, Handoff.t(), :opened | :updated} | {:error, error()}
   def open(username, ask) do
-    exclusive(username, fn -> open_revision(username, ask) end)
+    started = System.monotonic_time(:millisecond)
+    result = exclusive(username, fn -> open_revision(username, ask) end)
+    ms = System.monotonic_time(:millisecond) - started
+
+    case result do
+      {:ok, handoff, how} ->
+        logged(
+          username,
+          :info,
+          "Handoff ##{handoff.id} #{how}: revision #{handoff.revision} of #{handoff.project}, head #{short(handoff.head)}, in #{ms} ms"
+        )
+
+      {:error, reason} ->
+        logged(
+          username,
+          :warning,
+          "a handoff wasn't received (#{ms} ms): #{Redact.words(reason)}"
+        )
+    end
+
+    result
   end
+
+  # A handoff's way in the log: its number, project, revision and commits,
+  # never its title or notes, which are the agent's words.
+  defp logged(username, level, message),
+    do: Logger.log(level, message, user: username, system: :sandbox)
+
+  defp short(sha) when is_binary(sha), do: String.slice(sha, 0, 12)
+  defp short(other), do: inspect(other)
 
   # One change of an identity's handoffs at a time: a revision being
   # received (its fetch may take minutes), a landing, a catch-up, a close
@@ -125,7 +155,13 @@ defmodule MWTClient.Sandbox.Handoffs do
           {:error, {:catch_up, _, _, _}} = refused ->
             refused
 
-          {:error, _} ->
+          {:error, reason} ->
+            logged(
+              username,
+              :warning,
+              "Handoff ##{id}: its base couldn't be compared, so it reads as unrelated: #{Redact.words(reason)}"
+            )
+
             {:error, :unrelated}
 
           {:unscanned, reason} ->
@@ -716,6 +752,33 @@ defmodule MWTClient.Sandbox.Handoffs do
   @spec accept(String.t(), pos_integer(), Accept.destination() | nil, keyword()) ::
           {:ok, Handoff.t()} | {:error, error()}
   def accept(username, id, destination \\ nil, opts \\ []) do
+    started = System.monotonic_time(:millisecond)
+    result = accept_now(username, id, destination, opts)
+    ms = System.monotonic_time(:millisecond) - started
+
+    case result do
+      {:ok, %Handoff{accepted: accepted} = handoff} when is_map(accepted) ->
+        logged(
+          username,
+          :info,
+          "Handoff ##{id} landed: #{accepted_words(accepted)}, now at #{short(handoff.host_head)}, in #{ms} ms"
+        )
+
+      {:ok, _handoff} ->
+        logged(username, :info, "Handoff ##{id} landed in #{ms} ms")
+
+      {:error, reason} ->
+        logged(
+          username,
+          :warning,
+          "Handoff ##{id} didn't land (#{ms} ms): #{Redact.words(reason)}"
+        )
+    end
+
+    result
+  end
+
+  defp accept_now(username, id, destination, opts) do
     {shown, opts} = Keyword.pop(opts, :head)
 
     exclusive(username, fn ->
@@ -837,7 +900,11 @@ defmodule MWTClient.Sandbox.Handoffs do
             updated
 
           {:error, reason} ->
-            Logger.warning("Handoff ##{handoff.id}: #{text} Not kept: #{inspect(reason)}")
+            Logger.warning("Handoff ##{handoff.id}: #{text} Not kept: #{Redact.words(reason)}",
+              user: username,
+              system: :sandbox
+            )
+
             handoff
         end
     end

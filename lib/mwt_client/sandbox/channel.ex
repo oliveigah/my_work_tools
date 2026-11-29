@@ -150,6 +150,7 @@ defmodule MWTClient.Sandbox.Channel do
   @impl true
   def init(username) do
     Process.flag(:trap_exit, true)
+    MWTClient.LogFile.tag(username, :sandbox)
     Sockets.ensure!(username)
     path = socket_path(username)
     File.rm(path)
@@ -233,6 +234,14 @@ defmodule MWTClient.Sandbox.Channel do
             accept(socket, username, open, refused_at)
 
           {true, refused_at} when map_size(open) >= @max_connections ->
+            MWTClient.LogFile.now_and_then(
+              {__MODULE__, :full, username},
+              :warning,
+              "sandbox agent channel full (#{@max_connections} connections): refusing more",
+              user: username,
+              system: :sandbox
+            )
+
             :gen_tcp.close(client)
             accept(socket, username, open, refused_at)
 

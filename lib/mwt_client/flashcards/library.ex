@@ -46,6 +46,7 @@ defmodule MWTClient.Flashcards.Library do
   alias MWTClient.Flashcards.Card
   alias MWTClient.Flashcards.Schedule
   alias MWTClient.Flashcards.Settings
+  alias MWTClient.Sealed
   alias MWTClient.Search
   alias MWTClient.Storage
   alias MWTClient.Storage.Documents
@@ -365,7 +366,8 @@ defmodule MWTClient.Flashcards.Library do
     GenServer.call(Store.via(__MODULE__, username), {:rewrite, fun}, :infinity)
   end
 
-  defp call(username, request), do: GenServer.call(Store.via(__MODULE__, username), request)
+  defp call(username, request),
+    do: GenServer.call(Store.via(__MODULE__, username), Sealed.message(request))
 
   defp cards(username, columns, rest, params) do
     Storage.run(username, :library, &select(&1, columns, rest, params))
@@ -450,12 +452,18 @@ defmodule MWTClient.Flashcards.Library do
   @impl true
   def init(opts) do
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :flashcards)
     versions = Versions.open(username, @kind)
     import_legacy(username, Keyword.fetch!(opts, :key), versions)
     {:ok, %{username: username, versions: versions}}
   end
 
+  # What it is asked travels sealed (`MWTClient.Sealed`): a crash prints
+  # only which request it was.
   @impl true
+  def handle_call({:sealed, _tag, sealed}, from, state),
+    do: handle_call(Sealed.open(sealed), from, state)
+
   def handle_call({:create, attrs}, from, state) do
     now = DateTime.utc_now()
 

@@ -69,6 +69,8 @@ defmodule MWTClient.Sandbox.Server do
   require Logger
 
   alias MWTClient.Accounts
+  alias MWTClient.LogFile.Redact
+  alias MWTClient.Sealed
 
   alias MWTClient.Sandbox.{
     Approval,
@@ -196,15 +198,32 @@ defmodule MWTClient.Sandbox.Server do
        when operation in [:set_value, :set_credential_value] and is_binary(value),
        do: {operation, id, fn -> value end}
 
+  # What a request carries (its headers and body), what an import brings
+  # and what an exchange read travel sealed whole (`MWTClient.Sealed`),
+  # their tag beside them.
+  defp sealed(message)
+       when is_tuple(message) and
+              elem(message, 0) in [
+                :authorize,
+                :authorize_network,
+                :authorize_fixed,
+                :transfer_import,
+                :exchange,
+                :began
+              ],
+       do: Sealed.message(message)
+
   defp sealed(message), do: message
 
   @doc false
-  def cast(username, message), do: GenServer.cast(Store.via(__MODULE__, username), message)
+  def cast(username, message),
+    do: GenServer.cast(Store.via(__MODULE__, username), sealed(message))
 
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :sandbox)
     dir = Path.join(Accounts.dir(username), "sandbox")
     File.mkdir_p!(dir)
 
@@ -340,6 +359,11 @@ defmodule MWTClient.Sandbox.Server do
     # After a restart of this process, the proxy tells it again how it is.
     MWTClient.Sandbox.Egress.report_again(username)
 
+    Logger.info(
+      "sandbox server started#{if kept, do: " again after a crash", else: ""}: " <>
+        "VM #{state.vm.name}, #{if current, do: "image #{inspect(current)}", else: "no image yet"}"
+    )
+
     if State.external?() do
       {:ok, _} = :timer.send_interval(@poll_every, :poll)
       {:ok, _} = :timer.send_interval(@mirror_every, :mirror)
@@ -422,6 +446,9 @@ defmodule MWTClient.Sandbox.Server do
   # (`State.current/1`): in development, modules are compiled again while
   # this process runs.
   @impl true
+  def handle_call({:sealed, _tag, sealed}, from, state),
+    do: handle_call(Sealed.open(sealed), from, state)
+
   def handle_call(message, from, state) do
     state = State.current(state)
 
@@ -1582,6 +1609,12 @@ defmodule MWTClient.Sandbox.Server do
           nil
       end
 
+    cond do
+      summary && entry[:error] -> Logger.warning("project #{name}: #{Redact.scrub(summary)}")
+      summary -> Logger.info("project #{name}: #{summary}")
+      true -> :ok
+    end
+
     state =
       state
       |> State.change(:mirror, &Map.put(&1.mirror, name, entry))
@@ -2119,6 +2152,7 @@ defmodule MWTClient.Sandbox.Server do
   defp grant_by_id(state, id), do: Enum.find(state.grants, &(&1.id == id))
 
   @impl true
+  def handle_cast({:sealed, _tag, sealed}, state), do: handle_cast(Sealed.open(sealed), state)
   def handle_cast(message, state), do: message |> cast_in(State.current(state)) |> settled()
 
   defp cast_in({:log, attrs}, state), do: {:noreply, State.log(state, attrs)}
@@ -2162,6 +2196,18 @@ defmodule MWTClient.Sandbox.Server do
     do: {:noreply, Tools.applied(state, approval_id, outcome)}
 
   defp cast_in({:proxy, status}, state) do
+    # Its changes, once each: the proxy retries every few seconds.
+    cond do
+      status.listening? and not state.proxy.listening? ->
+        Logger.info("sandbox proxy listening on #{status.path}")
+
+      status.error && status.error != state.proxy.error ->
+        Logger.warning("sandbox proxy: #{status.error}")
+
+      true ->
+        :ok
+    end
+
     {:noreply, State.change(state, :proxy, fn _ -> status end)}
   end
 
@@ -2326,6 +2372,13 @@ defmodule MWTClient.Sandbox.Server do
 
   defp info({port, {:exit_status, status}}, %{build: port} = state) do
     state = %{state | build: nil}
+    building = state.image.building
+    ref = building && "#{building.name}:#{building.tag}"
+    s = div(System.monotonic_time(:millisecond) - Map.get(state, :build_began, 0), 1000)
+
+    if status == 0,
+      do: Logger.info("image build #{ref} done in #{s} s"),
+      else: Logger.warning("image build #{ref} failed: exit #{status} after #{s} s")
 
     state =
       if status == 0 do
@@ -2362,6 +2415,7 @@ defmodule MWTClient.Sandbox.Server do
   defp info({ref, result}, state) when is_map_key(state.tasks, ref) do
     Process.demonitor(ref, [:flush])
     {purpose, tasks} = Map.pop(state.tasks, ref)
+    log_task(state, purpose, result, State.task_ms(state, ref))
 
     state = Machine.finished(%{state | tasks: tasks}, purpose, result)
     {:noreply, Copying.release_idle(state)}
@@ -2371,9 +2425,15 @@ defmodule MWTClient.Sandbox.Server do
        when is_map_key(state.tasks, ref) do
     {purpose, tasks} = Map.pop(state.tasks, ref)
 
-    state =
-      Machine.finished(%{state | tasks: tasks}, purpose, {:error, "crashed: #{inspect(reason)}"})
+    # The reason may carry what the task worked on (a sync's values, a
+    # request): in words, redacted.
+    crashed = "crashed: #{Redact.words(reason)}"
 
+    Logger.warning(
+      "sandbox task #{State.purpose_words(purpose)} #{crashed} (after #{State.task_ms(state, ref)} ms)"
+    )
+
+    state = Machine.finished(%{state | tasks: tasks}, purpose, {:error, crashed})
     {:noreply, Copying.release_idle(state)}
   end
 
@@ -2522,6 +2582,13 @@ defmodule MWTClient.Sandbox.Server do
   def terminate(reason, state) do
     State.persist(state)
 
+    under_way = state.tasks |> Map.values() |> Enum.map(&State.purpose_words/1)
+
+    Logger.info(
+      "sandbox server stopping (#{if deliberate?(reason), do: "locked or quit", else: "crashed"}): " <>
+        "VM #{state.vm.status}#{if under_way != [], do: ", ending #{Enum.join(under_way, ", ")}"}"
+    )
+
     # A command reports back to this process, which is going away.
     for {_id, group} <- state.running, is_integer(group), do: HostRun.stop(group, "KILL")
 
@@ -2540,6 +2607,61 @@ defmodule MWTClient.Sandbox.Server do
     if deliberate?(reason), do: Gate.forget(state.username)
 
     :ok
+  end
+
+  # The VM's actions in the log with how long they took, and how they
+  # failed: msb's and the relay's words, MWT's own machinery, cut short.
+  # Other tasks, at debug, when they failed or took a while.
+  defp log_task(_state, {:vm, action}, {:error, message}, ms) when is_binary(message),
+    do: Logger.warning("VM #{action} failed after #{ms} ms: #{String.slice(message, 0, 500)}")
+
+  defp log_task(_state, {:vm, action}, _result, ms),
+    do: Logger.info("VM #{action} done in #{ms} ms")
+
+  # A credential a grant mints on this machine: its grant, never the value,
+  # nor which host it was minted for (what the VM reaches stays in the
+  # activity log). Its errors are MWT's words.
+  defp log_task(_state, {:mint, key}, result, ms) do
+    grant = if is_tuple(key), do: elem(key, 0), else: key
+
+    case result do
+      {:ok, _minted, _fresh_ms} ->
+        Logger.info("credential of grant #{grant} minted in #{ms} ms")
+
+      {:error, message} when is_binary(message) ->
+        Logger.warning(
+          "minting the credential of grant #{grant} failed after #{ms} ms: #{message}"
+        )
+
+      other ->
+        Logger.warning(
+          "minting the credential of grant #{grant} failed after #{ms} ms: #{Redact.words(other)}"
+        )
+    end
+  end
+
+  # A command run on this machine: how it ended, never its script or what
+  # it printed.
+  defp log_task(_state, {:command, approval_id}, %{error: error}, ms) when is_binary(error),
+    do: Logger.warning("host command of ask #{approval_id} didn't run (#{ms} ms): #{error}")
+
+  defp log_task(_state, {:command, approval_id}, %{exit: status} = result, ms) do
+    notes =
+      [result[:timed_out] && "timed out", (result[:cut] || 0) > 0 && "output cut"]
+      |> Enum.filter(& &1)
+      |> Enum.map_join(&", #{&1}")
+
+    Logger.info("host command of ask #{approval_id} exited #{status} after #{ms} ms#{notes}")
+  end
+
+  # The checks every few seconds say nothing when they go well and fast.
+  defp log_task(_state, purpose, result, ms) do
+    failed? = match?({:error, _}, result)
+
+    if failed? or ms >= 1000 do
+      outcome = if failed?, do: "failed", else: "ended"
+      Logger.debug("sandbox task #{State.purpose_words(purpose)} #{outcome} after #{ms} ms")
+    end
   end
 
   # A call refused for its values (MWT's floor, a type, or a schema they

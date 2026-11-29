@@ -79,6 +79,8 @@ defmodule MWTClientWeb.StorageLiveTest do
     record(username, "/one")
     {:ok, view, _html} = live(conn, ~p"/storage")
 
+    refute has_element?(view, "#clear-http_history")
+    view |> element("#edit-http_history") |> render_click()
     view |> element("#clear-http_history") |> render_click()
     assert has_element?(view, "#confirm-clear-http_history")
     assert [_] = Resources.all(username)
@@ -119,5 +121,24 @@ defmodule MWTClientWeb.StorageLiveTest do
     assert has_element?(view, "#reclaim[disabled]")
     assert has_element?(view, "#kind-vm_snapshots-rule", "the newest 3")
     refute has_element?(view, "#clear-vm_snapshots")
+  end
+
+  test "the log: where it is, what it records, and a setting that makes no sense refused", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/storage")
+
+    assert has_element?(view, "#log-path", "mwt.log")
+    assert has_element?(view, "#log-level-about", "The default")
+
+    view |> form("#log-form", log: %{level: "debug"}) |> render_change()
+    assert has_element?(view, "#log-level-about", "To chase a bug")
+
+    view |> form("#log-form", log: %{level: "info", days: "0", mb: "50"}) |> render_submit()
+    assert has_element?(view, "#log-form", "must be from 1 to 3650")
+
+    view |> element("#log-problems-toggle") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#log-problems")
   end
 end

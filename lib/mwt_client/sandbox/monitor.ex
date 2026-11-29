@@ -72,6 +72,8 @@ defmodule MWTClient.Sandbox.Monitor do
 
   @impl true
   def init(opts) do
+    MWTClient.LogFile.tag(Keyword.fetch!(opts, :username), :sandbox)
+
     state = %{
       username: Keyword.fetch!(opts, :username),
       task: nil,

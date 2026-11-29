@@ -40,6 +40,7 @@ defmodule MWTClient.Sandbox.Describe do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Sandbox.{Chunked, GraphQL, Shown, StrictJson}
 
   @type request :: %{
@@ -92,8 +93,10 @@ defmodule MWTClient.Sandbox.Describe do
             rest(request, route)
         end
       rescue
+        # Its message may print the request: what and where only.
         error ->
-          Logger.warning("a request could not be described: #{Exception.message(error)}",
+          Logger.warning(
+            "a request could not be described: #{Redact.crash(:error, error, __STACKTRACE__)}",
             system: :sandbox
           )
 

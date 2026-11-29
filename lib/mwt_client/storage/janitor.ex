@@ -49,6 +49,8 @@ defmodule MWTClient.Storage.Janitor do
 
   @impl true
   def init(username) do
+    MWTClient.LogFile.tag(username, :storage)
+
     case every_ms() do
       nil -> :ok
       _every -> Process.send_after(self(), :sweep, @first_ms)
@@ -59,37 +61,60 @@ defmodule MWTClient.Storage.Janitor do
 
   @impl true
   def handle_call(:sweep, _from, state) do
-    removed = sweep_now(state.username)
+    removed = sweep_now(state.username, "asked")
     {:reply, removed, %{state | last: DateTime.utc_now()}}
   end
 
   @impl true
   def handle_info(:sweep, state) do
-    sweep_now(state.username)
+    sweep_now(state.username, "on its own")
     if every = every_ms(), do: Process.send_after(self(), :sweep, every)
     {:noreply, %{state | last: DateTime.utc_now()}}
   end
 
-  defp sweep_now(username) do
+  defp sweep_now(username, why) do
     now = DateTime.utc_now()
+    started = System.monotonic_time(:millisecond)
     rules = Retention.rules(username)
 
-    Map.new(kinds(), fn key ->
-      removed =
-        try do
-          apply_rule(username, key, Map.fetch!(rules, key), now)
-        rescue
-          error ->
-            Logger.error("could not apply the #{key} retention rule: #{Exception.message(error)}",
-              user: username,
-              system: :storage
-            )
+    removed =
+      Map.new(kinds(), fn key ->
+        removed =
+          try do
+            apply_rule(username, key, Map.fetch!(rules, key), now)
+          rescue
+            error ->
+              Logger.error(
+                "could not apply the #{key} retention rule: #{Exception.message(error)}",
+                user: username,
+                system: :storage
+              )
 
-            0
-        end
+              0
+          catch
+            :exit, reason ->
+              Logger.error(
+                "could not apply the #{key} retention rule: #{MWTClient.LogFile.Redact.words(reason)}",
+                user: username,
+                system: :storage
+              )
 
-      {key, removed}
-    end)
+              0
+          end
+
+        {key, removed}
+      end)
+
+    gone = for {key, count} <- removed, count > 0, do: "#{key} #{count}"
+
+    Logger.info(
+      "retention rules applied (#{why}) in #{System.monotonic_time(:millisecond) - started} ms: " <>
+        if(gone == [], do: "nothing past its rule", else: "removed " <> Enum.join(gone, ", ")),
+      user: username,
+      system: :storage
+    )
+
+    removed
   end
 
   defp apply_rule(username, "note_versions", rule, now),

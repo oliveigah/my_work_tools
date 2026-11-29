@@ -162,10 +162,23 @@ defmodule MWTClient.Storage.Database do
     uri = uri(path, storage)
     secret = secret(Keyword.fetch!(opts, :key))
 
+    started = System.monotonic_time(:millisecond)
+
     with :ok <- MWTClient.Files.mkdir_p(Path.dirname(path)),
          :ok <- prepare(path, uri, secret, storage["cipher"], username, name),
          {:ok, pid} <- repo.start_link(repo_options(database, uri, secret, username, name)) do
-      migrate(repo, pid, name)
+      migrated = migrate(repo, pid, name)
+
+      Logger.info(
+        "#{name}.db opened in #{System.monotonic_time(:millisecond) - started} ms" <>
+          if(migrated == [],
+            do: "",
+            else: ", migrated to #{Enum.max(migrated)} (#{length(migrated)} applied)"
+          ),
+        user: username,
+        system: :storage
+      )
+
       {:ok, pid}
     end
   end

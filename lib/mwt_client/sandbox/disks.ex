@@ -32,6 +32,9 @@ defmodule MWTClient.Sandbox.Disks do
   sandbox process. A disk the VM is using must not be copied or resized.
   """
 
+  require Logger
+
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Sandbox.{Bubble, Snapshot}
 
   @memory_gib 2
@@ -107,9 +110,19 @@ defmodule MWTClient.Sandbox.Disks do
       wanted = Map.fetch!(sizes, name) * gib()
 
       case File.stat(path) do
-        {:error, :enoent} -> make!(path, wanted)
-        {:ok, %File.Stat{size: size}} when size < wanted -> grow!(path, wanted)
-        {:ok, %File.Stat{size: size}} -> if growing?(path), do: grow!(path, size), else: :ok
+        {:error, :enoent} ->
+          logged("made", path, wanted, fn -> make!(path, wanted) end)
+
+        {:ok, %File.Stat{size: size}} when size < wanted ->
+          logged("grown from #{gib_words(size)}", path, wanted, fn -> grow!(path, wanted) end)
+
+        {:ok, %File.Stat{size: size}} ->
+          if growing?(path),
+            do:
+              logged("grown (finishing a growth cut short)", path, size, fn ->
+                grow!(path, size)
+              end),
+            else: :ok
       end
     end
 
@@ -146,7 +159,9 @@ defmodule MWTClient.Sandbox.Disks do
   @spec snapshot!(paths(), String.t() | nil, DateTime.t()) :: Snapshot.t()
   def snapshot!(paths, tag, now) do
     id = Calendar.strftime(now, "%Y%m%dT%H%M%S") <> "-" <> unique()
+    started = System.monotonic_time(:millisecond)
     copy!(paths.home, snapshot_path(paths, id))
+    Logger.info("Home copied as #{id} in #{System.monotonic_time(:millisecond) - started} ms")
     %Snapshot{id: id, tag: tag, taken_at: now}
   end
 
@@ -169,7 +184,17 @@ defmodule MWTClient.Sandbox.Disks do
   @doc "Deletes a snapshot's copy."
   @spec delete!(paths(), Snapshot.t()) :: :ok
   def delete!(paths, %Snapshot{id: id}) do
-    File.rm(snapshot_path(paths, id))
+    case File.rm(snapshot_path(paths, id)) do
+      :ok ->
+        Logger.info("copy of Home #{id} deleted")
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("copy of Home #{id} not deleted: #{:file.format_error(reason)}")
+    end
+
     :ok
   end
 
@@ -185,8 +210,12 @@ defmodule MWTClient.Sandbox.Disks do
 
     case checked("e2fsck", ["-f", "-y", "-E", "discard"], path) do
       # 0 is clean, 1 is "errors corrected": both leave a sound file system.
-      {_, status} when status in [0, 1] -> %{before: before, after: used(path)}
-      {output, status} -> raise "checking #{path} failed (#{status}): #{String.trim(output)}"
+      {output, status} when status in [0, 1] ->
+        corrected(status, path, output)
+        %{before: before, after: used(path)}
+
+      {output, status} ->
+        raise "checking #{path} failed (#{status}): #{String.trim(output)}"
     end
   end
 
@@ -236,7 +265,7 @@ defmodule MWTClient.Sandbox.Disks do
   defp grow!(path, bytes) do
     case checked("e2fsck", ["-f", "-p"], path) do
       # 0 is clean, 1 is "errors corrected": both leave a sound file system.
-      {_, status} when status in [0, 1] -> :ok
+      {output, status} when status in [0, 1] -> corrected(status, path, output)
       {output, status} -> raise "checking #{path} failed (#{status}): #{String.trim(output)}"
     end
 
@@ -248,6 +277,26 @@ defmodule MWTClient.Sandbox.Disks do
       {output, status} -> raise "resize2fs failed (#{status}): #{String.trim(output)}"
     end
   end
+
+  # A disk made or grown, in the log with its size and how long it took.
+  defp logged(what, path, bytes, fun) do
+    started = System.monotonic_time(:millisecond)
+    fun.()
+
+    Logger.info(
+      "disk #{Path.basename(path)} #{what}: #{gib_words(bytes)} in #{System.monotonic_time(:millisecond) - started} ms"
+    )
+  end
+
+  defp gib_words(bytes), do: "#{Float.round(bytes / gib(), 1)} GiB"
+
+  # The file system was damaged, and e2fsck repaired it: sound now, but
+  # what the VM wrote last may be gone. Worth knowing when something is.
+  defp corrected(0, _path, _output), do: :ok
+
+  defp corrected(1, path, output),
+    do:
+      Logger.warning("e2fsck corrected errors on #{Path.basename(path)}: #{Redact.scrub(output)}")
 
   # One of e2fsprogs' tools on the image at `path`, in its bubble.
   defp checked(tool, args, path) do

@@ -12,6 +12,8 @@ defmodule MWTClient.Sandbox.Server.Values do
   in the server's process (`MWTClient.Sandbox.Server.State`).
   """
 
+  require Logger
+
   alias MWTClient.Sandbox.{
     CredentialEndpoint,
     Describe,
@@ -220,6 +222,8 @@ defmodule MWTClient.Sandbox.Server.Values do
         )
 
       {:error, status, json} ->
+        # The answer may quote what was signed: its status only.
+        Logger.warning("credential endpoint of grant #{grant_id}: signing failed (#{status})")
         GenServer.reply(from, {:answer, status, json})
 
         State.log(

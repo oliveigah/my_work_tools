@@ -308,8 +308,7 @@ defmodule MWTClient.Sandbox.Workspace do
             {:error, "xdg-open isn't installed, so MWT can't open #{root}: open it yourself."}
 
           opener ->
-            Task.start(fn -> System.cmd(opener, [root], stderr_to_stdout: true) end)
-            :ok
+            MWTClient.LogFile.run_detached("xdg-open, opening #{root}", opener, [root])
         end
 
       fun ->

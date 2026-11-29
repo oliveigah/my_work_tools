@@ -5,6 +5,8 @@ defmodule MWTClient.Application do
 
   use Application
 
+  require Logger
+
   @impl true
   def start(_type, _args) do
     # Before anything of an identity is in memory: no other program of
@@ -14,10 +16,11 @@ defmodule MWTClient.Application do
     pubsub = System.get_env("ELIXIRKIT_PUBSUB")
     discard_legacy_history()
 
-    require Logger
-    Logger.info("MWT starting", system: :app)
+    Logger.info(MWTClient.LogFile.starting(), system: :app)
 
     children = [
+      # Applies the log's age and size limits (MWTClient.LogFile).
+      MWTClient.LogFile.Keeper,
       MWTClientWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:mwt_client, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: MWTClient.PubSub},
@@ -38,7 +41,12 @@ defmodule MWTClient.Application do
       # Start a worker by calling: MWTClient.Worker.start_link(arg)
       # {MWTClient.Worker, arg},
       # Start to serve requests, typically the last entry
-      {ElixirKit.PubSub, connect: pubsub || :ignore, on_exit: fn -> System.stop() end},
+      {ElixirKit.PubSub,
+       connect: pubsub || :ignore,
+       on_exit: fn ->
+         Logger.info("the desktop window's process went away: MWT stops", system: :app)
+         System.stop()
+       end},
       MWTClientWeb.Endpoint,
       {Task,
        fn ->
@@ -52,6 +60,13 @@ defmodule MWTClient.Application do
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: MWTClient.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  @impl true
+  def prep_stop(state) do
+    {uptime_ms, _since_last} = :erlang.statistics(:wall_clock)
+    Logger.info("MWT stopping after #{div(uptime_ms, 1000)} s", system: :app)
+    state
   end
 
   # Request history predates per identity encryption and was written in the

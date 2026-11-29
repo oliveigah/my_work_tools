@@ -61,14 +61,24 @@ defmodule MWTClient.Git.Command do
           system: :git_gui
         )
 
-      {_output, status} ->
+      {output, status} ->
         Logger.warning(
-          "git command failed command=#{command} exit_status=#{status} duration_ms=#{elapsed}",
+          "git command failed command=#{command} exit_status=#{status} duration_ms=#{elapsed}#{said(output)}",
           system: :git_gui
         )
     end
 
     result
+  end
+
+  # What Git said was wrong: its first `fatal:` or `error:` line, cut short,
+  # with any credentials in a URL taken out. The rest of what it printed
+  # can be your files' contents.
+  defp said(output) do
+    case Regex.run(~r/^(?:fatal|error): .*$/m, output) do
+      [line] -> " said=" <> inspect(MWTClient.LogFile.Redact.scrub(line))
+      nil -> ""
+    end
   end
 
   # A Git argument can be a URL with credentials, a file path or a commit

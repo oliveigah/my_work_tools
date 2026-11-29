@@ -39,6 +39,7 @@ defmodule MWTClient.Storage.Journal do
 
   require Logger
 
+  alias MWTClient.Sealed
   alias MWTClient.Storage
   alias MWTClient.Storage.Usage
   alias MWTClient.Storage.Values
@@ -94,7 +95,7 @@ defmodule MWTClient.Storage.Journal do
   """
   @spec record_exchange(String.t(), String.t(), map(), non_neg_integer() | nil) :: :ok
   def record_exchange(username, exchange_id, exchange, ms \\ nil),
-    do: Store.cast(__MODULE__, username, {:exchange, exchange_id, exchange, ms})
+    do: Store.cast(__MODULE__, username, Sealed.message({:exchange, exchange_id, exchange, ms}))
 
   @doc """
   Keeps how long a request took, in milliseconds, to be written with the
@@ -307,6 +308,7 @@ defmodule MWTClient.Storage.Journal do
 
   @impl true
   def init(username) do
+    MWTClient.LogFile.tag(username, :storage)
     # So that `terminate/2` writes what waits when the identity locks.
     Process.flag(:trap_exit, true)
 
@@ -333,7 +335,11 @@ defmodule MWTClient.Storage.Journal do
      }}
   end
 
+  # An exchange travels sealed (`MWTClient.Sealed`): a crash prints only
+  # that it was one.
   @impl true
+  def handle_cast({:sealed, _tag, sealed}, state), do: handle_cast(Sealed.open(sealed), state)
+
   def handle_cast({:record, row}, state),
     do: waiting(%{state | rows: [row | state.rows], count: state.count + 1})
 

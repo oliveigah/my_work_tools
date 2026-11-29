@@ -12,17 +12,28 @@ defmodule MWTClientWeb.SessionController do
 
   alias MWTClient.Accounts
   alias MWTClient.Preferences
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Vault.Store
   alias MWTClientWeb.Session
   alias MWTClientWeb.UserAuth
 
   def create(conn, %{"user" => %{"username" => username, "password" => password}}) do
+    started = System.monotonic_time(:millisecond)
+
     case Accounts.sign_in(username, password) do
       {:ok, profile, key} ->
+        derived = System.monotonic_time(:millisecond)
+
         case Store.open(profile.username, key) do
           :ok ->
             :ok = Preferences.put("last_username", profile.username)
-            Logger.info("vault unlocked", user: profile.username, system: :auth)
+            opened = System.monotonic_time(:millisecond)
+
+            Logger.info(
+              "vault unlocked: key derived in #{derived - started} ms, stores opened in #{opened - derived} ms",
+              user: profile.username,
+              system: :auth
+            )
 
             conn
             |> renew()
@@ -30,7 +41,8 @@ defmodule MWTClientWeb.SessionController do
             |> redirect(to: ~p"/tools")
 
           {:error, reason} ->
-            Logger.error("unlocking failed: #{inspect(reason, limit: 20)}",
+            # The reason may hold what a store was started with: its key.
+            Logger.error("unlocking failed: #{Redact.words(reason)}",
               user: profile.username,
               system: :auth
             )
@@ -39,7 +51,11 @@ defmodule MWTClientWeb.SessionController do
         end
 
       {:error, reason} ->
-        Logger.warning("sign in failed reason=#{reason}", system: :auth)
+        Logger.warning("sign in failed reason=#{reason}",
+          user: Accounts.normalize(username),
+          system: :auth
+        )
+
         # Reported inline on the form rather than as a toast: it belongs next
         # to the field that caused it, and it should not fade away.
         redirect(conn, to: ~p"/?#{[username: username, error: reason]}")

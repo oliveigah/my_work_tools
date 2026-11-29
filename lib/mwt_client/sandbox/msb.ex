@@ -21,6 +21,8 @@ defmodule MWTClient.Sandbox.Msb do
   images, for the VM's record, and for going into a running VM.
   """
 
+  require Logger
+
   alias MWTClient.Accounts
   alias MWTClient.Sandbox.{Bounded, Bubble, Seccomp, Sockets}
   alias MWTClient.Sandbox.Msb.Commands
@@ -354,21 +356,51 @@ defmodule MWTClient.Sandbox.Msb do
         {"MWT_MSB_READ", false}
       ]
 
-      case Bounded.cmd(confined(username), args, max: @max_output, seconds: seconds, env: env) do
-        {:ok, output, _errors, 0} ->
-          {:ok, output}
+      started = System.monotonic_time(:millisecond)
 
-        {:ok, output, errors, _status} ->
-          {:error, Bounded.failure(output, errors, @error_limit)}
+      result =
+        case Bounded.cmd(confined(username), args, max: @max_output, seconds: seconds, env: env) do
+          {:ok, output, _errors, 0} ->
+            {:ok, output}
 
-        {:error, :timeout} ->
-          {:error, "msb #{hd(args)} took longer than #{seconds} s"}
+          {:ok, output, errors, status} ->
+            {:error, Bounded.failure(output, errors, @error_limit), status}
 
-        {:error, {:too_long, _head}} ->
-          {:error,
-           "msb #{hd(args)} printed more than #{div(@max_output, 1024 * 1024)} MiB, so MWT stopped it"}
-      end
+          {:error, :timeout} ->
+            {:error, "msb #{hd(args)} took longer than #{seconds} s"}
+
+          {:error, {:too_long, _head}} ->
+            {:error,
+             "msb #{hd(args)} printed more than #{div(@max_output, 1024 * 1024)} MiB, so MWT stopped it"}
+        end
+
+      logged(result, username, hd(args), System.monotonic_time(:millisecond) - started)
     end
+  end
+
+  # How each run went, in the log by its subcommand alone: the rest of
+  # the arguments may be an agent's command, and what it printed the VM's.
+  # A command in the VM failing is often an answer its caller expects:
+  # debug, as is every run that went well.
+  defp logged({:error, message, status}, username, verb, ms) do
+    level = if verb == "exec", do: :debug, else: :warning
+
+    Logger.log(level, "msb #{verb} exited #{status} after #{ms} ms",
+      user: username,
+      system: :sandbox
+    )
+
+    {:error, message}
+  end
+
+  defp logged({:error, message} = error, username, _verb, _ms) do
+    Logger.warning(message, user: username, system: :sandbox)
+    error
+  end
+
+  defp logged(ok, username, verb, ms) do
+    Logger.debug("msb #{verb} done in #{ms} ms", user: username, system: :sandbox)
+    ok
   end
 
   @doc """

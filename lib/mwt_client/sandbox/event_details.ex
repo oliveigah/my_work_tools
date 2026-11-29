@@ -45,6 +45,7 @@ defmodule MWTClient.Sandbox.EventDetails do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Sandbox.Shown
 
   @budget 16_384
@@ -71,8 +72,11 @@ defmodule MWTClient.Sandbox.EventDetails do
   def safely(what, builder) do
     builder.()
   rescue
+    # The event's own details keep the message, encrypted; the log, which
+    # isn't, what and where.
     error ->
-      Logger.error("could not describe #{what} for the activity log: #{Exception.message(error)}",
+      Logger.error(
+        "could not describe #{what} for the activity log: #{Redact.crash(:error, error, __STACKTRACE__)}",
         system: :sandbox
       )
 

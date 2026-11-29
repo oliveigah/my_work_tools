@@ -37,6 +37,8 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
   Runs in the server's process; the sync itself runs in a task.
   """
 
+  require Logger
+
   alias MWTClient.Sandbox.{
     CopyBack,
     EventDetails,
@@ -427,6 +429,7 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
            state.vm.status == :running and state.vm.started_at == started_at do
         shared = MapSet.new(shared(state))
         records = Map.filter(records, fn {path, _} -> MapSet.member?(shared, path) end)
+        log_synced(state, records, Map.get(result, :took))
         statuses = Map.new(records, fn {path, record} -> {path, record.status} end)
         state = state |> held(records) |> unread(records)
         {state, copied} = copied(state, Map.get(result, :copy_back))
@@ -464,8 +467,31 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
   end
 
   def finished(state, {:error, message}) do
+    Logger.warning("share sync failed: #{message}")
     answer(state, running_waiters(state), {:error, "The sync failed: " <> message})
     state |> done() |> start()
+  end
+
+  # A sync that moved something says what and how long it took; one that
+  # found nothing new, nothing. A share's error, when it changes: syncs
+  # come every minute.
+  defp log_synced(state, records, took) do
+    sent = records |> Map.values() |> Enum.map(& &1.status.sent) |> Enum.sum()
+    removed = records |> Map.values() |> Enum.map(& &1.status.removed) |> Enum.sum()
+
+    if sent + removed > 0 do
+      Logger.info(
+        "share sync: #{map_size(records)} shares, #{sent} files sent, #{removed} removed, in #{took} ms"
+      )
+    end
+
+    for {path, record} <- records,
+        error = record.status.error,
+        error != get_in(state.sync, [path, :status, :error]) do
+      Logger.warning("share #{path} not synced: #{error}")
+    end
+
+    :ok
   end
 
   # Files of `to-vm/` newly held back: each in the log, and the firewall

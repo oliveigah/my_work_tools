@@ -34,6 +34,7 @@ defmodule MWTClient.Notes.Library do
 
   alias MWTClient.Accounts
   alias MWTClient.Notes.Note
+  alias MWTClient.Sealed
   alias MWTClient.Search
   alias MWTClient.Storage
   alias MWTClient.Storage.Legacy
@@ -212,7 +213,8 @@ defmodule MWTClient.Notes.Library do
     GenServer.call(Store.via(__MODULE__, username), {:rewrite, fun}, :infinity)
   end
 
-  defp call(username, request), do: GenServer.call(Store.via(__MODULE__, username), request)
+  defp call(username, request),
+    do: GenServer.call(Store.via(__MODULE__, username), Sealed.message(request))
 
   @columns """
   SELECT n.id, n.title, t.body, n.excerpt, n.done_at, n.created_at, n.updated_at, n.version,
@@ -251,12 +253,18 @@ defmodule MWTClient.Notes.Library do
   @impl true
   def init(opts) do
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :notes)
     versions = Versions.open(username, @kind)
     import_legacy(username, Keyword.fetch!(opts, :key), versions)
     {:ok, %{username: username, versions: versions}}
   end
 
+  # What it is asked travels sealed (`MWTClient.Sealed`): a crash prints
+  # only which request it was.
   @impl true
+  def handle_call({:sealed, _tag, sealed}, from, state),
+    do: handle_call(Sealed.open(sealed), from, state)
+
   def handle_call({:save, id, attrs}, from, state) do
     attrs = Map.take(attrs, [:title, :body])
 

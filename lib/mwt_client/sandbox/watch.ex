@@ -61,7 +61,22 @@ defmodule MWTClient.Sandbox.Watch do
   def observe(username, observation, timeout \\ 5_000) do
     GenServer.call(Store.via(__MODULE__, username), {:observe, observation}, timeout)
   catch
-    :exit, _not_running -> :isolated
+    # Gone as the identity locks: nothing to say. Slow or crashed, every
+    # request is refused as if isolated, which looks like the firewall at
+    # work: the log says it isn't.
+    :exit, {:noproc, _} ->
+      :isolated
+
+    :exit, reason ->
+      MWTClient.LogFile.now_and_then(
+        {__MODULE__, username},
+        :warning,
+        "the sandbox firewall's watch didn't answer, so the VM's requests are refused: #{MWTClient.LogFile.Redact.words(reason)}",
+        user: username,
+        system: :sandbox
+      )
+
+      :isolated
   end
 
   @doc """
@@ -78,6 +93,7 @@ defmodule MWTClient.Sandbox.Watch do
 
   @impl true
   def init(username) do
+    MWTClient.LogFile.tag(username, :sandbox)
     {:ok, _} = :timer.send_interval(@prune_every, :prune)
     {:ok, %{username: username, watch: Firewall.watch()}}
   end

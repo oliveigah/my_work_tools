@@ -26,6 +26,7 @@ defmodule MWTClientWeb.GitLive do
   alias MWTClient.Git.FileChange
   alias MWTClient.Git.Files
   alias MWTClient.Git.Worktrees
+  alias MWTClient.LogFile
   alias MWTClient.Places
   alias MWTClient.Tools
   alias MWTClientWeb.GitLive.Session
@@ -1093,7 +1094,9 @@ defmodule MWTClientWeb.GitLive do
   end
 
   @impl true
-  def handle_async({:git_read, tab_id, ref}, {:exit, _reason}, socket) do
+  def handle_async({:git_read, tab_id, ref}, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "reading the repository", reason)
+
     case find_tab(socket, tab_id) do
       %{reading: {^ref, _request}} -> {:noreply, put_tab(socket, tab_id, &%{&1 | reading: nil})}
       _stale -> {:noreply, socket}
@@ -1146,6 +1149,8 @@ defmodule MWTClientWeb.GitLive do
 
   @impl true
   def handle_async({:git, tab_id, _ref} = task, {:exit, reason}, socket) do
+    LogFile.async_exited(socket.view, "a git command", reason)
+
     case find_tab(socket, tab_id) do
       %{pending: ^task} = tab ->
         error = Error.new(:command_failed, "The Git command stopped: #{inspect(reason)}")

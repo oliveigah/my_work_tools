@@ -333,6 +333,7 @@ defmodule MWTClient.HttpClient.Resources do
   @impl true
   def init(opts) do
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :http_client)
     import_legacy(username, Keyword.fetch!(opts, :key))
     {:ok, %{username: username}}
   end

@@ -15,6 +15,7 @@ defmodule MWTClient.Vault.Keyring do
   use GenServer
 
   alias MWTClient.Accounts
+  alias MWTClient.Sealed
   alias MWTClient.Vault
   alias MWTClient.Vault.Store
 
@@ -36,7 +37,7 @@ defmodule MWTClient.Vault.Keyring do
   """
   @spec seal(String.t(), term()) :: binary()
   def seal(username, term) do
-    GenServer.call(Store.via(__MODULE__, username), {:seal, term}, :infinity)
+    GenServer.call(Store.via(__MODULE__, username), Sealed.message({:seal, term}), :infinity)
   end
 
   @doc "Opens a blob sealed under the identity's key, as `MWTClient.Vault.open/2` does."
@@ -48,11 +49,17 @@ defmodule MWTClient.Vault.Keyring do
   @impl true
   def init(opts) do
     username = Keyword.fetch!(opts, :username)
+    MWTClient.LogFile.tag(username, :vault)
     {:ok, kdf} = Accounts.kdf(username)
     {:ok, %{key: Keyword.fetch!(opts, :key), kdf: kdf}}
   end
 
+  # What it is asked travels sealed (`MWTClient.Sealed`): a crash prints
+  # only which request it was.
   @impl true
+  def handle_call({:sealed, _tag, sealed}, from, state),
+    do: handle_call(Sealed.open(sealed), from, state)
+
   def handle_call(:kdf, _from, state), do: {:reply, state.kdf, state}
   def handle_call({:seal, term}, _from, state), do: {:reply, Vault.seal(state.key, term), state}
   def handle_call({:open, blob}, _from, state), do: {:reply, Vault.open(state.key, blob), state}

@@ -7,6 +7,10 @@ config :mwt_client, MWTClientWeb.Endpoint,
   secret_key_base: "es3iXg62cZ/nhOeFiFoKUtbMcjvDfNcQFanIwcNKukmDNW0YShvqkHTEQAYQ68JZ",
   server: false
 
+# The log's keeper applies its settings once, at start; tests apply them
+# when they mean to.
+config :mwt_client, MWTClient.LogFile.Keeper, every_ms: nil
+
 config :mwt_client,
   data_dir: Path.join(System.tmp_dir!(), "mwt_client_test_data_#{System.pid()}"),
   log_dir: Path.join(System.tmp_dir!(), "mwt_client_test_logs_#{System.pid()}"),

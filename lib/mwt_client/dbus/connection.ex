@@ -40,7 +40,11 @@ defmodule MWTClient.DBus.Connection do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     opts = Keyword.put_new(opts, :owner, self())
-    GenServer.start_link(__MODULE__, opts)
+
+    case GenServer.start_link(__MODULE__, opts) do
+      {:error, {:shutdown, reason}} -> {:error, reason}
+      started -> started
+    end
   end
 
   @doc """
@@ -130,7 +134,10 @@ defmodule MWTClient.DBus.Connection do
       state = %{socket: socket, owner: owner, name: name, serial: 1, pending: %{}, buffer: <<>>}
       {:ok, receive_buffer(state, buffer)}
     else
-      {:error, reason} -> {:stop, reason}
+      # A bus that isn't there is an answer, not a crash: its owner says
+      # it, once (`MWTClient.Notifications.Center`), where a crash report
+      # would come at every retry.
+      {:error, reason} -> {:stop, {:shutdown, reason}}
     end
   end
 
