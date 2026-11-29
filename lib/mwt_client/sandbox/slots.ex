@@ -39,7 +39,7 @@ defmodule MWTClient.Sandbox.Slots do
   reads leaves its slot free for another. The task branch is the hold, and
   the thread that took it is recorded with it, in git config
   (`branch.NAME.mwt-thread`, the agent's own thread id, which `mwt` sends:
-  Claude Code's session id or Codex's thread id), beside the base it
+  the one its identity names, `MWTClient.Sandbox.Agents`), beside the base it
   started from (`branch.NAME.mwt-base`), which is what makes it a task.
   So MWT tells the thread holding a slot from another opened in it, which
   is told it only reads there, and can't take, free or hand off that task
@@ -694,10 +694,11 @@ defmodule MWTClient.Sandbox.Slots do
   defp blank_to_nil(text), do: text
 
   # Names that say nothing of the work: a task is named for what the user
-  # asked, so the branch, the handoff and the slot say what it is.
+  # asked, so the branch, the handoff and the slot say what it is. An
+  # agent's own id is one.
   @vague ~w(task tasks work wip tmp temp test tests new branch thread question questions
             explore exploration investigate investigation research misc scratch todo untitled
-            draft agent claude codex slot)
+            draft agent slot) ++ Enum.map(MWTClient.Sandbox.Agents.all(), & &1.id())
 
   defp vague?(task) do
     String.replace(String.downcase(task), ~r/[-_]?\d+\z/, "") in @vague

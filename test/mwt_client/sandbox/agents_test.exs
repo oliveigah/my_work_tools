@@ -8,7 +8,7 @@ defmodule MWTClient.Sandbox.AgentsTest do
   """
   use ExUnit.Case, async: true
 
-  alias MWTClient.Sandbox.Agents
+  alias MWTClient.Sandbox.{Agents, Firewall}
   alias MWTClient.Sandbox.Agents.Agent
 
   doctest Agents
@@ -47,6 +47,26 @@ defmodule MWTClient.Sandbox.AgentsTest do
       # /proc keeps 15 characters of a name: a pattern must match those.
       for pattern <- processes,
           do: assert(String.length(String.trim_trailing(pattern, "*")) <= 15, pattern)
+    end
+  end
+
+  test "every agent's firewall entries are entries of their lists, as the list writes them" do
+    for agent <- Agents.all() do
+      firewall = agent.firewall()
+
+      assert Map.keys(firewall) -- Firewall.lists() == [],
+             "#{agent.name()} names a list there isn't"
+
+      # Every agent has a model's API somewhere, and a login it keeps.
+      assert [_ | _] = Map.get(firewall, :trusted), "#{agent.name()} trusts no API"
+      assert [_ | _] = Map.get(firewall, :protected), "#{agent.name()} protects no login"
+
+      for {list, entries} <- firewall do
+        assert {:ok, set} = Firewall.set_list(Firewall.new(), list, Enum.join(entries, "\n"))
+
+        assert Map.fetch!(set, list) == entries,
+               "#{agent.name()}'s #{list} isn't as the list writes it"
+      end
     end
   end
 

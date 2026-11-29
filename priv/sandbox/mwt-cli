@@ -236,8 +236,8 @@ mwt - ask MWT, the user's control panel, for access
   mwt mcp
       MWT's own tools over MCP, on stdio: read, add and change the user's
       notes, diagrams, flash cards and HTTP request samples in MWT. Already
-      set up for Claude Code, Codex and Antigravity in this VM; for another
-      agent, run it as a stdio MCP server. No token: the grants mwt-read, mwt-create
+      set up for every agent MWT supports in this VM; for another agent,
+      run it as a stdio MCP server. No token: the grants mwt-read, mwt-create
       and mwt-change decide each call, and a change may wait for the user.
 
   mwt project
@@ -462,6 +462,18 @@ thread_of() {
   return 1
 }
 
+# The thread of the first supported agent whose variable is set, for a
+# command that doesn't identify who asks.
+any_thread_id() {
+  local variable
+  while IFS='|' read -r _ _ variable _; do
+    if [ -n "${!variable:-}" ]; then
+      printf '%s' "${!variable}"
+      return
+    fi
+  done <<< "$agents_table"
+}
+
 # Who is asking, so the user can tell which thread an ask comes from: the
 # agent (from the processes above this one), its thread's id and title, and
 # the folder it works in. All claims, shown to the user as such. MWT_AGENT
@@ -557,9 +569,10 @@ identity() {
 }
 
 # Sends one ask and prints MWT's answer. $2 is the status when MWT can't be
-# reached.
+# reached. The asking thread goes with it, so MWT can say timeline
+# recording is on: the identified one, else any agent's.
 exchange() {
-  local ask=$1 recording_thread=${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}
+  local ask=$1 recording_thread=${thread_id:-$(any_thread_id)}
   if ! command -v socat >/dev/null 2>&1; then
     echo "mwt: socat is missing from this VM's image, so MWT can't be reached. Tell the user." >&2
     exit "$2"

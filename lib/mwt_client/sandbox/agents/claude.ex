@@ -9,7 +9,12 @@ defmodule MWTClient.Sandbox.Agents.Claude do
       since `~/.claude.json` is its state, rewritten while it runs;
     * identity: its process is `claude`, `CLAUDE_CODE_SESSION_ID` names the
       session, the session's file holds its title, and `CLAUDE_PID` is
-      Claude Code's own pid.
+      Claude Code's own pid;
+    * firewall: its API and its login's sites (Anthropic's, claude.ai,
+      claude.com) are trusted; its login, `~/.claude/.credentials.json`
+      (and an API key in `~/.claude.json`), is protected; and where it
+      refreshes that login and makes an API key from it are credential
+      endpoints.
   """
   @behaviour MWTClient.Sandbox.Agents.Agent
 
@@ -35,6 +40,17 @@ defmodule MWTClient.Sandbox.Agents.Claude do
       thread: "CLAUDE_CODE_SESSION_ID",
       title: "claude",
       pid: "CLAUDE_PID"
+    }
+
+  @impl true
+  def firewall,
+    do: %{
+      trusted: ~w(*.anthropic.com *.claude.ai *.claude.com),
+      protected: [".claude/.credentials.json", ".claude.json"],
+      mints: ~w(
+        platform.claude.com/v1/oauth/token
+        api.anthropic.com/api/oauth/claude_cli/create_api_key
+      )
     }
 
   @impl true

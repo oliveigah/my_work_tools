@@ -22,7 +22,7 @@ defmodule MWTClient.Sandbox.Instructions do
   the same steps as a skill (`handoff_skill/0`).
   """
 
-  alias MWTClient.Sandbox.{Destinations, Grant, Param}
+  alias MWTClient.Sandbox.{Agents, Destinations, Grant, Param}
 
   @begin "<!-- mwt:begin · MWT rewrites this block before every start; write below it -->"
   @finish "<!-- mwt:end -->"
@@ -400,7 +400,7 @@ defmodule MWTClient.Sandbox.Instructions do
       "use: mwt sync (or mwt sync $MWT_WORKSPACE/from-vm) copies what you left in $MWT_WORKSPACE/from-vm onto the user's machine, and waits for it. Off, nothing of it goes there."
 
   def usage(%Grant{kind: :mwt, tools: tools}) do
-    "use: MWT's MCP server, mwt mcp, already set up for Claude Code, Codex and Antigravity in this VM: the " <>
+    "use: MWT's MCP server, mwt mcp, already set up for #{Agents.names()} in this VM: the " <>
       case tools do
         :read ->
           "list_* and get_* tools for notes, diagrams and flash cards. HTTP requests can't be read from the VM."

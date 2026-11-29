@@ -9,7 +9,11 @@ defmodule MWTClient.Sandbox.Agents.Codex do
       MWT put `/handoff`, never shows there, so that one goes;
     * tools: `[mcp_servers.mwt]` in `~/.codex/config.toml`;
     * identity: its process is `codex`, `CODEX_THREAD_ID` names the
-      thread, and its state database holds the thread's title.
+      thread, and its state database holds the thread's title;
+    * firewall: OpenAI's and ChatGPT's sites, where its model is, are
+      trusted; its login, `~/.codex/auth.json`, is protected; and where it
+      refreshes that login, and where an OpenAI key makes another, are
+      credential endpoints.
   """
   @behaviour MWTClient.Sandbox.Agents.Agent
 
@@ -31,6 +35,18 @@ defmodule MWTClient.Sandbox.Agents.Codex do
   @impl true
   def identity,
     do: %{processes: ["codex*"], thread: "CODEX_THREAD_ID", title: "codex", pid: nil}
+
+  @impl true
+  def firewall,
+    do: %{
+      trusted: ~w(*.openai.com *.chatgpt.com),
+      protected: [".codex/auth.json"],
+      mints: ~w(
+        auth.openai.com/oauth/token
+        api.openai.com/v1/realtime/client_secrets
+        api.openai.com/v1/organization/admin_api_keys
+      )
+    }
 
   @impl true
   def retired, do: [{".codex/prompts/handoff.md", :command}]

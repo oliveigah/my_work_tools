@@ -12,7 +12,13 @@ defmodule MWTClient.Sandbox.Agents.Antigravity do
     * identity: what it runs is under its harness (`localharness_external`,
       15 characters of it in `/proc`), under its ACP server;
       `ANTIGRAVITY_CONVERSATION_ID` names the conversation, which is Zed's
-      thread. It keeps no title `mwt` can read.
+      thread. It keeps no title `mwt` can read;
+    * firewall: Gemini Code Assist, where its model is with a Google
+      login (`cloudcode-pa.googleapis.com`, and its daily channel), is
+      trusted, only those names: the rest of googleapis.com is anyone's
+      storage. Its login, in `~/.gemini/oauth_creds.json` and
+      `~/.gemini/antigravity-acp/acp_token.json`, is protected. Google's
+      token exchange is a credential endpoint already, for every grant.
   """
   @behaviour MWTClient.Sandbox.Agents.Agent
 
@@ -38,6 +44,13 @@ defmodule MWTClient.Sandbox.Agents.Antigravity do
       thread: "ANTIGRAVITY_CONVERSATION_ID",
       title: nil,
       pid: nil
+    }
+
+  @impl true
+  def firewall,
+    do: %{
+      trusted: ~w(cloudcode-pa.googleapis.com daily-cloudcode-pa.googleapis.com),
+      protected: [".gemini/oauth_creds.json", ".gemini/antigravity-acp/acp_token.json"]
     }
 
   @impl true

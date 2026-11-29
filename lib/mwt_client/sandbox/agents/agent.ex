@@ -17,6 +17,17 @@ defmodule MWTClient.Sandbox.Agents.Agent do
           | :claude_cli
 
   @typedoc """
+  What the agent adds to the firewall's lists (`MWTClient.Sandbox.Firewall`),
+  by list, as an entry of that list is written: where its model's API is,
+  on `:trusted`; the files that hold its login, on `:protected`; where that
+  login is exchanged for a new credential, on `:mints`. A list it adds
+  nothing to is left out.
+  """
+  @type firewall :: %{
+          optional(:trusted | :blocked | :protected | :mints) => [String.t()]
+        }
+
+  @typedoc """
   How `mwt` tells the agent asks: the names of its processes (shell
   patterns, as `/proc/PID/comm` has them: at most 15 characters), the
   variable that holds its thread's id in what it runs, how the thread's
@@ -53,6 +64,13 @@ defmodule MWTClient.Sandbox.Agents.Agent do
 
   @doc "How `mwt` tells it asks, and from which thread."
   @callback identity() :: identity()
+
+  @doc """
+  What it adds to the firewall's lists: they come with MWT's own in a new
+  firewall, and the protected paths and credential endpoints reach a saved
+  one too (`MWTClient.Sandbox.Firewall.upgrade/1`).
+  """
+  @callback firewall() :: firewall()
 
   @doc """
   What an older MWT put in Home for this agent and no longer does: each

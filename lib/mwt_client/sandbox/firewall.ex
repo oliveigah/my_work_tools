@@ -16,8 +16,13 @@ defmodule MWTClient.Sandbox.Firewall do
   set for its rule.
 
   A list entry `example.com` or `*.example.com` covers that name and every
-  name under it; an address covers itself.
+  name under it; an address covers itself. Each list starts as MWT's own
+  entries and then what every agent MWT supports adds to it
+  (`MWTClient.Sandbox.Agents.firewall/1`): its model's API, trusted; its
+  login's files, protected; where that login mints a credential.
   """
+
+  alias MWTClient.Sandbox.Agents
 
   @type action :: :isolate | :block | :alert | :off
 
@@ -168,12 +173,10 @@ defmodule MWTClient.Sandbox.Firewall do
     cloudflare.net
   )
 
-  @trusted ~w(*.anthropic.com *.claude.ai *.claude.com *.openai.com *.chatgpt.com)
-
   # Where data goes to be picked up by someone else (paste sites, file drops,
   # request catchers), tunnels that open the VM to the internet, and mining
   # pools.
-  @blocked ~w(
+  @mwt_blocked ~w(
     pastebin.com paste.ee hastebin.com dpaste.com dpaste.org rentry.co
     privatebin.net 0x0.st termbin.com sprunge.us ix.io
     transfer.sh file.io bashupload.com temp.sh tmpfiles.org gofile.io
@@ -194,7 +197,7 @@ defmodule MWTClient.Sandbox.Firewall do
   # Hosts and paths whose answers are credentials: token exchanges, key
   # creation, a registry's token. A grant's value sent to one would mint a
   # credential the VM then holds.
-  @mints ~w(
+  @mwt_mints ~w(
     sts.amazonaws.com
     sts.googleapis.com
     oauth2.googleapis.com/token
@@ -216,14 +219,12 @@ defmodule MWTClient.Sandbox.Firewall do
     api.github.com/orgs/*/actions/runners/registration-token
     www.googleapis.com/oauth2/*/token
     hex.pm/api/keys
-    api.openai.com/v1/realtime/client_secrets
-    api.openai.com/v1/organization/admin_api_keys
     registry.npmjs.org/-/npm/v1/tokens
   )
 
   # Your keys and credential stores, MWT's own data, and where things start
   # from again.
-  @protected [
+  @mwt_protected [
     ".ssh/id_",
     ".ssh/authorized_keys",
     ".aws/credentials",
@@ -262,6 +263,14 @@ defmodule MWTClient.Sandbox.Firewall do
     ".config/systemd/user",
     "Library/LaunchAgents"
   ]
+
+  # Each list as MWT fills it: its own entries, then what every agent adds
+  # (its model's API, its login's files, where that login mints a
+  # credential). Trusted holds only the agents'.
+  @trusted Agents.firewall(:trusted)
+  @blocked @mwt_blocked ++ Agents.firewall(:blocked)
+  @protected @mwt_protected ++ Agents.firewall(:protected)
+  @mints @mwt_mints ++ Agents.firewall(:mints)
 
   @groups [
     credentials: "Credentials",

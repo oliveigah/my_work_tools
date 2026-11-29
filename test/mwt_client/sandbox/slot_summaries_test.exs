@@ -263,6 +263,18 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
     assert output =~ "mwt help timeline"
   end
 
+  test "every agent's thread hears it, by the variable its identity names",
+       %{username: username, base: base} = context do
+    for agent <- MWTClient.Sandbox.Agents.all() do
+      thread = "working-in-" <> agent.id()
+      assert :ok = Sandbox.set_timeline_override(username, thread, "on")
+      run = cli(context, base, [{agent.identity().thread, thread}])
+
+      assert {output, 0} = run.(["host"])
+      assert output =~ "mwt help timeline", "#{agent.name()}'s thread wasn't told"
+    end
+  end
+
   defp append(username, cwd, thread, text) do
     MWTClient.Sandbox.SlotSummaries.append(username, %{
       "cwd" => cwd,

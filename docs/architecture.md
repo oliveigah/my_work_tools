@@ -463,10 +463,13 @@ the VM                           your machine                  a Git server
 - **Every agent MWT supports gets the same parts** (`Sandbox.Agents`):
   the instructions, in the file it loads every session, OptMem's rules
   among them while OptMem is on; `/handoff`, where Zed shows the agent's commands; MWT's
-  tools (`mwt mcp`); and how `mwt` tells the agent and its thread apart.
+  tools (`mwt mcp`); how `mwt` tells the agent and its thread apart; and
+  what it adds to the firewall's lists (its model's API trusted, its
+  login's files protected, where that login mints a credential).
   A module per agent (Claude Code, Codex, Antigravity) says how it takes
   each part, none optional, so no agent is the default and the others
-  catch up. `/handoff` is a command where Zed lists the agent's commands
+  catch up: what is an agent's lives in its module, and the code that
+  uses it reads it from there. `/handoff` is a command where Zed lists the agent's commands
   and a skill where it lists only skills: Codex's custom prompts never
   reach Zed. The VM applies the parts after each boot from a manifest MWT
   writes, so the boot script knows no agent.

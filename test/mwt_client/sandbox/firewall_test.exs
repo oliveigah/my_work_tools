@@ -720,6 +720,36 @@ defmodule MWTClient.Sandbox.FirewallTest do
       # The blocked list is left exactly as saved.
       assert upgraded.blocked == ["kept.example"]
     end
+
+    test "every agent's entries come with MWT's own, and its logins reach a saved firewall" do
+      upgraded = Firewall.upgrade(%{enabled: true, trusted: [], protected: [], mints: []})
+
+      for agent <- MWTClient.Sandbox.Agents.all(), {list, entries} <- agent.firewall() do
+        for entry <- entries do
+          assert entry in Map.fetch!(Firewall.new(), list), "#{agent.name()}: #{entry}"
+
+          if list in [:protected, :mints],
+            do: assert(entry in Map.fetch!(upgraded, list), "#{agent.name()}: #{entry}")
+        end
+      end
+
+      # A trusted name you took out stays out.
+      assert upgraded.trusted == []
+    end
+
+    test "an agent's model API is trusted; its login's refresh is a credential endpoint" do
+      firewall = Firewall.new()
+      assert Firewall.trusted?(firewall, "api.anthropic.com")
+      assert Firewall.trusted?(firewall, "chatgpt.com")
+      assert Firewall.trusted?(firewall, "daily-cloudcode-pa.googleapis.com")
+      refute Firewall.trusted?(firewall, "storage.googleapis.com")
+
+      assert Firewall.mint(firewall.mints, "auth.openai.com", "/oauth/token") ==
+               "auth.openai.com/oauth/token"
+
+      assert Firewall.mint(firewall.mints, "platform.claude.com", "/v1/oauth/token") ==
+               "platform.claude.com/v1/oauth/token"
+    end
   end
 
   test "pruning drops what is past every window" do

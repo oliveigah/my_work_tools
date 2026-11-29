@@ -2077,7 +2077,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       </dd>
       <dt class="text-muted">In the VM</dt>
       <dd class="text-[11px] text-ink">
-        <span class="font-mono">mwt mcp</span>, an MCP server set up for Claude Code, Codex and Antigravity at every boot. Nothing in the VM holds a token for it.
+        <span class="font-mono">mwt mcp</span>, an MCP server set up for {MWTClient.Sandbox.Agents.names()} at every boot. Nothing in the VM holds a token for it.
       </dd>
     </dl>
     """

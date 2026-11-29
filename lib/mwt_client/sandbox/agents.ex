@@ -19,6 +19,9 @@ defmodule MWTClient.Sandbox.Agents do
     * `:tools` - MWT's own tools, `mwt mcp`, as the MCP server `mwt`;
     * `:identity` - how `mwt` tells an ask comes from it, and from which
       thread, for approvals and timelines;
+    * `:firewall` - what it adds to the firewall's lists: its model's API,
+      trusted; its login's files, protected; where that login mints a new
+      credential (`firewall/1`, which `MWTClient.Sandbox.Firewall` reads);
     * `:retired` - what an older MWT put there for it, and no longer does.
 
   What the VM gives every program, any agent's alike, isn't a part: the
@@ -36,7 +39,7 @@ defmodule MWTClient.Sandbox.Agents do
   alias MWTClient.Sandbox.Agents.{Antigravity, Claude, Codex}
 
   @agents [Claude, Codex, Antigravity]
-  @parts [:instructions, :handoff, :tools, :identity, :retired]
+  @parts [:instructions, :handoff, :tools, :identity, :firewall, :retired]
 
   @doc "The agents MWT supports, each a module of `MWTClient.Sandbox.Agents.Agent`."
   @spec all() :: [module()]
@@ -45,6 +48,27 @@ defmodule MWTClient.Sandbox.Agents do
   @doc "What every agent gets, each part a callback of `MWTClient.Sandbox.Agents.Agent`."
   @spec parts() :: [atom()]
   def parts, do: @parts
+
+  @doc """
+  What every agent adds to the firewall's list `list`, in the order of
+  `all/0`, each entry once.
+
+      iex> "*.anthropic.com" in MWTClient.Sandbox.Agents.firewall(:trusted)
+      true
+  """
+  @spec firewall(:trusted | :blocked | :protected | :mints) :: [String.t()]
+  def firewall(list) do
+    @agents
+    |> Enum.flat_map(&Map.get(&1.firewall(), list, []))
+    |> Enum.uniq()
+  end
+
+  @doc "The agents' names, for people, as a sentence says them: `A, B and C`."
+  @spec names() :: String.t()
+  def names do
+    {last, others} = @agents |> Enum.map(& &1.name()) |> List.pop_at(-1)
+    if others == [], do: last, else: Enum.join(others, ", ") <> " and " <> last
+  end
 
   @doc "The files in Home that carry MWT's block, one per agent."
   @spec instruction_files() :: [Path.t()]
