@@ -92,6 +92,7 @@ defmodule MWTClient.Sandbox.Policy do
     Allowance,
     Approval,
     Attributes,
+    Chunked,
     CredentialEndpoint,
     Describe,
     Destinations,
@@ -282,12 +283,19 @@ defmodule MWTClient.Sandbox.Policy do
     hosts_of = credential_hosts(tokens)
 
     # The path and the body as sent, and as the host may read them once it
-    # decodes them: percent-encoded (`mwt%5Fghp…`), or a form's `+`. A
-    # placeholder is looked for in each.
+    # decodes them: percent-encoded (`mwt%5Fghp…`), or a form's `+`, its
+    # chunks joined (`Chunked.read/2`). A placeholder is looked for in each.
     body = request.body || ""
+    read = Chunked.read(request.headers, body) || body
 
     texts =
-      Enum.uniq([request.path, Describe.percent_decoded(request.path), body, form_decoded(body)])
+      Enum.uniq([
+        request.path,
+        Describe.percent_decoded(request.path),
+        body,
+        read,
+        form_decoded(read)
+      ])
 
     anywhere? = fn placeholder -> Enum.any?(texts, &String.contains?(&1, placeholder)) end
 
@@ -312,7 +320,7 @@ defmodule MWTClient.Sandbox.Policy do
     # its grant's; anywhere else it is moved where it doesn't go.
     refresh? = CredentialEndpoint.token_request?(request)
     # A form body carries it percent-encoded (`1%2F%2F…`).
-    bodies = Enum.uniq([body, form_decoded(body)])
+    bodies = Enum.uniq([body, read, form_decoded(read)])
     paths = Enum.uniq([request.path, Describe.percent_decoded(request.path)])
 
     logins =

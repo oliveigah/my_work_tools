@@ -197,7 +197,11 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
         }
       }
 
-      case Gate.route(username, ip, port, sni, under, Keyword.get(options, :fixed)) do
+      case Gate.route(username, ip, port, named(first), under, Keyword.get(options, :fixed)) do
+        {_intercept_or_tunnel, watch} when first == :bad_hello ->
+          discard(link)
+          core |> watching(watch) |> bad_hello(from_client)
+
         # A token grant's host: read, for its value to go in.
         {:intercept, watch} ->
           discard(link)
@@ -213,8 +217,8 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
 
             {:pass, why} ->
               case plain(core, from_client, from_server, why) do
-                nil -> unread(core, reach, why, from_client, from_server, link)
-                driver -> read_plain(core, driver, from_client, from_server, link)
+                {nil, from_client} -> unread(core, reach, why, from_client, from_server, link)
+                {driver, from_client} -> read_plain(core, driver, from_client, from_server, link)
               end
           end
 
@@ -395,7 +399,8 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
 
   # A ClientHello can span TCP segments (post-quantum key shares make it
   # large), and TLS records (a client may split it), so read until it is
-  # whole, up to 64 KiB.
+  # whole, up to 64 KiB, for 5 seconds. One still not whole is refused
+  # (`bad_hello/2`).
   defp complete_record(client, data), do: complete_record(client, data, within(@record_within))
 
   defp complete_record(client, <<0x16, _::binary>> = data, by)
@@ -420,6 +425,8 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   # is still coming, `:error` past 64 KiB. Read from the first record only,
   # a hello split in two would name no host: tunnelled unread, past the
   # rules that go by its name and past a network grant's check of it.
+  # For the same reason one MWT can't read whole is refused, never taken
+  # for bytes that aren't TLS.
   defp hello_bytes(
          <<0x16, _major, _minor, length::16, payload::binary-size(length), rest::binary>>,
          so_far
@@ -429,6 +436,10 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
     case so_far do
       <<1, hello_length::24, _::binary>> when byte_size(so_far) >= hello_length + 4 ->
         {:ok, binary_part(so_far, 0, hello_length + 4)}
+
+      # Another handshake message never becomes a ClientHello.
+      <<type, _::binary>> when type != 1 ->
+        :error
 
       _more when byte_size(so_far) >= @head_limit ->
         :error
@@ -442,20 +453,61 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   defp hello_bytes(<<>>, so_far), do: {:partial, so_far}
   defp hello_bytes(_other, _so_far), do: :error
 
+  # TLS that began with a ClientHello MWT couldn't read whole: past 64 KiB,
+  # cut short, still coming after 5 seconds, or not a ClientHello. Its
+  # name, if it has one, is unknown, so nothing that goes by it could
+  # judge it: refused, before anything is connected to. Its bytes are
+  # looked through all the same, as a tunnel's are: what shouldn't have
+  # left the VM is the firewall's to hear of.
+  defp bad_hello(core, data) do
+    %{ip: ip, port: port} = core.target
+
+    case scanned(core, data) do
+      {:found, label} ->
+        found(core, label)
+
+      {:ok, core} ->
+        address = ip |> Destinations.unmap() |> :inet.ntoa() |> to_string()
+
+        Server.cast(
+          core.username,
+          {:log,
+           %{
+             outcome: :blocked,
+             summary:
+               "#{address}:#{port} · a TLS ClientHello MWT couldn't read whole " <>
+                 "(over 64 KiB, cut short, or not done in 5 seconds) · refused",
+             host: address,
+             port: port
+           }}
+        )
+    end
+
+    :gen_tcp.close(core.vm)
+  end
+
+  # The name the route goes by (`Gate.route/6`): the ClientHello's,
+  # `:nameless` for TLS naming none, nil for bytes that aren't TLS.
+  defp named({:tls, %{name: nil}}), do: :nameless
+  defp named({:tls, %{name: name}}), do: name
+  defp named(_not_tls), do: nil
+
   ## What the first bytes are
 
   @typedoc "What a ClientHello says: the host it names, the protocols it offers (nil: none said)."
   @type hello :: %{name: String.t() | nil, alpn: [String.t()] | nil}
 
   @typedoc "A connection's first bytes, as `first/1` reads them."
-  @type first :: {:tls, hello()} | :silent | :other
+  @type first :: {:tls, hello()} | :bad_hello | :silent | :other
 
   @typedoc "Why MWT can't end the TLS a connection began with (`readable/2`)."
-  @type unreadable :: :silent | :not_tls | :no_name | {:protocols, [String.t()]}
+  @type unreadable :: :silent | :not_tls | :bad_hello | :no_name | {:protocols, [String.t()]}
 
   @doc """
   What a connection's first bytes are: a TLS ClientHello (`{:tls, hello}`),
-  nothing (`:silent`: the client waited for the server), or anything else.
+  the start of TLS that isn't one MWT can read whole (`:bad_hello`: past
+  64 KiB, cut short, or malformed), nothing (`:silent`: the client waited
+  for the server), or anything else.
   """
   @spec first(binary()) :: first()
   def first(""), do: :silent
@@ -467,7 +519,7 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
            ext_len::16, extensions::binary-size(ext_len), _::binary>> <- hello do
       {:tls, extensions(extensions, %{name: nil, alpn: nil})}
     else
-      _ -> :other
+      _ -> :bad_hello
     end
   end
 
@@ -498,6 +550,7 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   def readable(first, drivers \\ Driver.all())
   def readable(:silent, _drivers), do: {:no, :silent}
   def readable(:other, _drivers), do: {:no, :not_tls}
+  def readable(:bad_hello, _drivers), do: {:no, :bad_hello}
   def readable({:tls, %{name: nil}}, _drivers), do: {:no, :no_name}
   def readable({:tls, %{alpn: nil}}, _drivers), do: :ok
 
@@ -511,6 +564,8 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   # The host name (`server_name`, 0) and the protocols (ALPN, 16). A name
   # is a host name as names are on the wire (others travel as punycode):
   # letters, digits, dots, dashes and underscores; any other names none.
+  # One fully qualified, ending in a dot, is the same name without it, as
+  # DNS and the rules that go by it see it.
   defp extensions(<<0::16, length::16, data::binary-size(length), rest::binary>>, hello),
     do: extensions(rest, %{hello | name: server_name(data)})
 
@@ -523,11 +578,18 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   defp extensions(_end, hello), do: hello
 
   defp server_name(<<_list::16, 0, length::16, name::binary-size(length), _::binary>>) do
-    name = String.downcase(name)
+    name = name |> String.downcase() |> without_root()
     if name =~ ~r/\A[a-z0-9_]([a-z0-9_.-]{0,251}[a-z0-9_])?\z/, do: name
   end
 
   defp server_name(_other), do: nil
+
+  defp without_root(name) do
+    case byte_size(name) - 1 do
+      last when last > 0 and binary_part(name, last, 1) == "." -> binary_part(name, 0, last)
+      _none -> name
+    end
+  end
 
   defp protocols(<<length::16, list::binary-size(length)>>), do: protocol_list(list, [])
   defp protocols(_other), do: []
@@ -659,19 +721,31 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   # A connection that isn't TLS, which a driver reads as it is: the
   # client's first bytes, or when it stayed quiet the server's. Only when
   # MWT would read the host (`Gate.reading/3` said it isn't TLS, not that
-  # you set it as Not read).
+  # you set it as Not read). `{driver, from_client}`, nil for the driver
+  # when none reads it, with the client's bytes read on the way: a driver
+  # that wants more of them to tell (a request line split over segments)
+  # gets them, a little, as inside TLS (`detect/3`).
   defp plain(core, from_client, from_server, why) when why in [:not_tls, :silent] do
-    {data, first} = if from_client != "", do: {from_client, :vm}, else: {from_server, :host}
-    ctx = %{core.ctx | first: first}
+    picked =
+      cond do
+        from_client != "" ->
+          detect(%{core | ctx: %{core.ctx | first: :vm}}, from_client, within(@detect_within))
 
-    case data != "" and Driver.pick(data, ctx, core.drivers, true) do
-      {:ok, Raw} -> nil
-      {:ok, driver} -> driver
-      _none -> nil
+        from_server != "" ->
+          {driver, _data} = final(%{core | ctx: %{core.ctx | first: :host}}, from_server)
+          {driver, from_client}
+
+        true ->
+          {Raw, from_client}
+      end
+
+    case picked do
+      {Raw, data} -> {nil, data}
+      picked -> picked
     end
   end
 
-  defp plain(_core, _from_client, _from_server, _why), do: nil
+  defp plain(_core, from_client, _from_server, _why), do: {nil, from_client}
 
   defp read_plain(core, driver, from_client, from_server, link) do
     case link do

@@ -482,6 +482,24 @@ defmodule MWTClient.Sandbox.DnsTest do
       assert {:tunnel, _} = Gate.route(username, ip, 443, "git.corp.example", "corp")
       assert :refuse = Gate.route(username, ip, 443, "admin.elsewhere.example", "corp")
       assert :refuse = Gate.route(username, ip, 443, "wiki.corp.example", "corp")
+
+      # TLS naming no host could be for any name the address serves: a
+      # grant that opens it by name only doesn't let it through.
+      assert :refuse = Gate.route(username, ip, 443, :nameless, "corp")
+
+      assert Enum.any?(
+               Sandbox.events(username),
+               &(&1.summary =~ "TLS naming no host, and Corp opens this address by name only")
+             )
+    end
+
+    test "TLS naming no host goes on under a grant that lists the address", %{username: username} do
+      _grant = corp_grant(username, %{"destinations" => "10.4.4.0/24:443"})
+      {:ok, _} = Sandbox.turn_on(username, "corp", :until_off, :all)
+      ip = {10, 4, 4, 4}
+
+      assert {:ok, "corp"} = Gate.destination(username, ip, 443)
+      assert {:tunnel, _} = Gate.route(username, ip, 443, :nameless, "corp")
     end
   end
 end

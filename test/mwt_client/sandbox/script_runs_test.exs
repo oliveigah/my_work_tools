@@ -135,7 +135,11 @@ defmodule MWTClient.Sandbox.ScriptRunsTest do
             {"bash -e -- x.sh", "x.sh"},
             {"sh -x x.sh", "x.sh"},
             {"source x.sh", "x.sh"},
+            {"source -- x.sh a", "x.sh"},
+            {"source -p lib -- x.sh", "x.sh"},
             {". ./x.sh", "./x.sh"},
+            {"/usr/bin/../../tmp/x.sh", "/usr/bin/../../tmp/x.sh"},
+            {"/tmp/env ls", "/tmp/env"},
             {"python3 -W ignore -X dev x.py", "x.py"},
             {"python3 -uB x.py", "x.py"},
             {"node --inspect x.js", "x.js"},
@@ -148,6 +152,14 @@ defmodule MWTClient.Sandbox.ScriptRunsTest do
           ] do
         assert files(script) == [file], script
       end
+    end
+
+    test "what a shell reads before its own runs too" do
+      assert files("bash --rcfile ./rc.sh -i") == ["./rc.sh"]
+      assert files("bash --init-file ./rc.sh -c 'true'") == ["./rc.sh"]
+      assert files("BASH_ENV=./env.sh bash -c 'echo hi'") == ["./env.sh"]
+      assert files("env ENV=./env.sh sh -i") == ["./env.sh"]
+      assert files("BASH_ENV=./env.sh bash x.sh") == ["./env.sh", "x.sh"]
     end
 
     test "code, modules and the machine's own programs are no files" do

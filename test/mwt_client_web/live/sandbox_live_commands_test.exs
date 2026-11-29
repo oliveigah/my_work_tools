@@ -358,4 +358,47 @@ defmodule MWTClientWeb.SandboxLiveCommandsTest do
     assert %{state: :on, allowances: [%{pattern: :all}]} =
              Enum.find(Sandbox.snapshot(username).grants, &(&1.id == "pods"))
   end
+
+  # A fixed call's grade shows on its row; one that is wide or open asks
+  # before Auto lets an agent run it with any values, in one click.
+  test "a saved command's row shows its grade, and asks before Auto when it is wide or open",
+       %{conn: conn, username: username} do
+    grant = fn name, script, params ->
+      {:ok, grant} =
+        Sandbox.create_grant(username, %{
+          "kind" => "command",
+          "name" => name,
+          "purpose" => "A command",
+          "script" => script,
+          "params" => params,
+          "dir" => System.tmp_dir!()
+        })
+
+      {:ok, grant} = Sandbox.turn_on(username, grant.id, 60, :ask)
+      grant
+    end
+
+    open =
+      grant.("run anything", ~s(kubectl -n prod exec web -- "$CMD"), "CMD: text: what to run")
+
+    wide = grant.("logs", ~s(kubectl logs "$POD"), "POD: word: the pod")
+    narrow = grant.("status", "kubectl get pods", "")
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/grants")
+
+    assert has_element?(view, "#grant-openness-#{open.id}", "Open")
+    assert has_element?(view, "#grant-openness-#{wide.id}", "Wide")
+    assert has_element?(view, "#grant-openness-#{narrow.id}", "Narrow")
+
+    assert has_element?(
+             view,
+             ~s(#grant-mode-#{open.id}--all[data-confirm*="run anything is open"])
+           )
+
+    assert has_element?(view, ~s(#grant-mode-#{wide.id}--all[data-confirm*="logs is wide"]))
+    refute has_element?(view, "#grant-mode-#{narrow.id}--all[data-confirm]")
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/grants/#{open.id}")
+    assert has_element?(view, ~s(#detail-mode-#{open.id}--all[data-confirm*="is open"]))
+  end
 end

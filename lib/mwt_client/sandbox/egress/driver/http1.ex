@@ -243,7 +243,7 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
     case body_bytes(http.framing, data) do
       {:ok, data, framing, beyond} ->
         pending = if http.keep? or http.upgrade, do: http.pending <> beyond, else: ""
-        up = if data != "", do: [{:send, :host, data}], else: []
+        up = body_up(http.framing, data, http.request.id)
         more = if byte_size(pending) <= @head_limit, do: [{:read, :vm, :infinity}], else: []
 
         http = %{
@@ -452,7 +452,17 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
   end
 
   # Bytes `down/2` held back go: the stream paused, so they weren't a
-  # value's start, or what follows will be looked through with them.
+  # value's start, or what follows will be looked through with them. A
+  # WebSocket's go with the frames queued behind them (`frames_down/1`).
+  def handle_timeout(
+        :host,
+        %{phase: :answer, look: %Scanner{held: held} = look, ws: %{switched?: true} = ws} = http
+      )
+      when held != "" do
+    {held, look} = Scanner.release(look)
+    frames_down(%{http | look: look, ws: %{ws | released: ws.released + byte_size(held)}})
+  end
+
   def handle_timeout(:host, %{phase: :answer, look: %Scanner{held: held} = look} = http)
       when held != "" do
     {held, look} = Scanner.release(look)
@@ -695,9 +705,9 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
     # Every value MWT holds, which the answer mustn't carry to the VM
     # whatever this request carried (`Driver`'s `values`).
     values = Map.get(replace, :values)
-    # A WebSocket MWT reads the messages of, one with no value in it: its
-    # extensions offer goes, so no message comes compressed.
-    websocket? = echo == nil and websocket?(headers)
+    # A WebSocket MWT reads the messages of, a value put in its handshake
+    # or not: its extensions offer goes, so no message comes compressed.
+    websocket? = websocket?(headers)
 
     headers =
       if websocket?,
@@ -727,7 +737,7 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
       end
 
     connect = if reuse?, do: [], else: [{:connect, %{alpn: alpn()}}]
-    body = if data.body != "", do: [{:send, :host, data.body}], else: []
+    body = body_up(Framing.request(data.headers), data.body, http.request.id)
 
     http = %{
       http
@@ -741,10 +751,14 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
         retrying?: false,
         reusable?: reusable?,
         # An answer no `Response` reads (a WebSocket's) is looked through
-        # as bytes: a server's frames aren't masked, so a value in one
-        # message is in them as it is. One split across frames (a message
-        # in fragments) isn't seen.
-        look: if(answer == nil and values != nil, do: Scanner.new(values, hold: true)),
+        # as it streams, for every value MWT holds and the one put in the
+        # handshake, which can't be put back as its placeholder there: a
+        # WebSocket's, in its messages' text, a value split across frames
+        # included (`websocket_down/2`).
+        look:
+          if(answer == nil and looked_for(echo, values) != nil,
+            do: Scanner.new(looked_for(echo, values), hold: true)
+          ),
         fresh?: true,
         upgrade: if(upgrade?, do: %{head: ""}),
         ws:
@@ -755,7 +769,9 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
               vm: WebSocket.new(:vm, http.ctx.limit),
               host: WebSocket.new(:host, http.ctx.limit),
               vm_raw?: false,
-              host_raw?: false
+              host_raw?: false,
+              queue: [],
+              released: 0
             }
           )
     }
@@ -820,6 +836,24 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
     end)
   end
 
+  defp looked_for(nil, values), do: values
+  defp looked_for({secrets, _placeholders}, values), do: Secrets.union(secrets, values)
+
+  # A body's bytes as actions, `framing` being how it was framed before
+  # them. Chunked, its chunks' framing goes as MWT's own and their data as
+  # the request's own stream, so what is looked through is the body the
+  # host reads, a value split across two chunks included (`Framing.parts/2`).
+  defp body_up(framing, data, stream) do
+    if Framing.chunked?(framing) do
+      Enum.map(Framing.parts(framing, data), fn
+        {:frame, bytes} -> {:frame, :host, bytes}
+        {:data, bytes} -> {:send, :host, bytes, stream}
+      end)
+    else
+      if data != "", do: [{:send, :host, data}], else: []
+    end
+  end
+
   # A WebSocket's VM frames as actions: MWT's headers, the VM's text as the
   # request's own stream.
   defp frames_up(parts, stream) do
@@ -829,9 +863,14 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
     end)
   end
 
-  # A WebSocket's bytes from the host: to the VM as `down/2` lets them,
-  # their messages read for the log until they stop being frames.
-  defp websocket_down(%{ws: ws} = http, data) do
+  # A WebSocket's bytes from the host, their messages read for the log
+  # until they stop being frames. With nothing to look for, to the VM as
+  # they came. Otherwise its messages' text is looked through as one
+  # stream (`look`), so a value split across frames is found too, and its
+  # bytes go in order as far as the text in them was let through; a
+  # header goes with the text before it. From bytes that aren't frames
+  # on, those are the text.
+  defp websocket_down(%{ws: ws, look: nil} = http, data) do
     ws =
       if ws.host_raw?,
         do: ws,
@@ -843,6 +882,64 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1 do
 
     down(%{http | ws: ws}, data)
   end
+
+  defp websocket_down(%{ws: ws} = http, data) do
+    {parts, ws} =
+      if ws.host_raw? do
+        {[{:payload, data}], ws}
+      else
+        case WebSocket.feed(ws.host, data) do
+          {:ok, parts, reader} ->
+            {parts, %{ws | host: reader}}
+
+          {:broken, parts, rest, reader} ->
+            {parts ++ [{:payload, rest}], %{ws | host: reader, host_raw?: true}}
+        end
+      end
+
+    case looked_through(parts, http.look, ws) do
+      {:ok, look, ws} -> frames_down(%{http | look: look, ws: ws})
+      {:found, label} -> answered({:cut, {:found, label}, []}, %{http | ws: ws})
+    end
+  end
+
+  defp looked_through([], look, ws), do: {:ok, look, ws}
+
+  defp looked_through([{:frame, header} | parts], look, ws),
+    do: looked_through(parts, look, %{ws | queue: [{:frame, header} | ws.queue]})
+
+  defp looked_through([{:payload, text} | parts], look, ws) do
+    case Scanner.feed(look, text) do
+      {:ok, out, look} ->
+        ws = %{ws | queue: [{:text, text} | ws.queue], released: ws.released + byte_size(out)}
+        looked_through(parts, look, ws)
+
+      {:found, label} ->
+        {:found, label}
+    end
+  end
+
+  # What of the host's frames may go: the headers and text queued, in
+  # order, up to the end of the text let through.
+  defp frames_down(%{ws: ws} = http) do
+    {out, queue, released} = let_through(Enum.reverse(ws.queue), ws.released, [])
+    {vm, http} = to_vm(%{http | ws: %{ws | queue: Enum.reverse(queue), released: released}}, out)
+    wait = if Scanner.held?(http.look), do: @hold, else: @idle
+    {vm ++ [{:read, :host, wait}], http}
+  end
+
+  defp let_through([{:frame, header} | queue], released, out),
+    do: let_through(queue, released, [out, header])
+
+  defp let_through([{:text, text} | queue], released, out) when byte_size(text) <= released,
+    do: let_through(queue, released - byte_size(text), [out, text])
+
+  defp let_through([{:text, text} | queue], released, out) when released > 0 do
+    <<gone::binary-size(released), kept::binary>> = text
+    {[out, gone], [{:text, kept} | queue], 0}
+  end
+
+  defp let_through(queue, released, out), do: {out, queue, released}
 
   # An answer's bytes no `Response` reads, to the VM as they came but for
   # those that could start a value (`look`), held until what follows

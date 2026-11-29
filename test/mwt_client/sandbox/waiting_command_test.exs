@@ -278,4 +278,39 @@ defmodule MWTClient.Sandbox.WaitingCommandTest do
       refute File.exists?(context.ran)
     end
   end
+
+  # The same script asked again joins the card that waits; under another
+  # grant, confined another way or written by the agent, it is another run
+  # with a card of its own.
+  test "a run joins a waiting one only under the same grant, confined the same way", context do
+    %{username: username} = context
+    confined = peek(context)
+    open = peek(context, %{"name" => "peek open", "confined" => "false"})
+
+    first = call(username, confined.id)
+    assert call(username, confined.id).id == first.id
+
+    other = call(username, open.id)
+    refute other.id == first.id
+
+    {:ok, written} =
+      Server.call(
+        username,
+        {:request_command,
+         %{
+           grant: "commands",
+           script: confined.script,
+           dir: context.dir,
+           reason: "look",
+           agent: "claude"
+         }}
+      )
+
+    refute written.id in [first.id, other.id]
+
+    waiting =
+      for %{status: :waiting, kind: :command} = a <- Sandbox.snapshot(username).waiting, do: a.id
+
+    assert Enum.sort(waiting) == Enum.sort([first.id, other.id, written.id])
+  end
 end

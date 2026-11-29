@@ -85,10 +85,14 @@ defmodule MWTClient.Sandbox.HandoffStore do
     # of its refs and of the refs of the repository it borrows from: yours.
     # Those it offers the VM are only your branches and tags, which
     # host-origin serves anyway, never your stash or another remote's
-    # branches, whose ids would let the VM ask for them.
+    # branches, whose ids would let the VM ask for them. What arrives stays
+    # one pack, however few objects it holds, so the limit on what git
+    # writes bounds it whole: unpacked, each object would be a file of its
+    # own, inflated, under that limit alone.
     case HostGit.run(
            store,
            ["-c", "core.alternateRefsPrefixes=refs/heads/ refs/tags/"] ++
+             ["-c", "transfer.unpackLimit=1", "-c", "fetch.unpackLimit=1"] ++
              ["fetch", "--no-tags", "--no-write-fetch-head", guest.git_url.(folder)] ++
              ["+#{source}:#{ref(id)}"],
            # None of your git configuration: the fetch is MWT's.
@@ -104,8 +108,10 @@ defmodule MWTClient.Sandbox.HandoffStore do
 
       {:error, text} ->
         # The kernel stops the write (SIGXFSZ, signal 25), and git says so
-        # one way or the other.
-        if text =~ ~r/died of signal 25|File too large|File size limit exceeded/i do
+        # one way or the other; or, the pack's writer stopped so, only that
+        # its output is gone, the pack it was writing at the limit.
+        if text =~ ~r/died of signal 25|File too large|File size limit exceeded/i or
+             Enum.any?(left(store, started), &(&1.size >= limit * 1024 * 1024)) do
           sweep(store, started)
           {:error, :too_large}
         else
@@ -116,17 +122,21 @@ defmodule MWTClient.Sandbox.HandoffStore do
 
   # What a fetch stopped halfway leaves: the files git was still writing.
   defp sweep(store, since) do
+    for %{path: path} <- left(store, since), do: File.rm(path)
+    :ok
+  end
+
+  defp left(store, since) do
     objects = Path.join(store, "objects")
 
     for dir <- [objects | Enum.map(ls(objects), &Path.join(objects, &1))],
         name <- ls(dir),
         String.starts_with?(name, ["tmp_obj_", "tmp_pack_", "tmp_idx_", "tmp_rev_"]),
         path = Path.join(dir, name),
-        {:ok, %File.Stat{type: :regular, mtime: mtime}} <- [File.stat(path, time: :posix)],
+        {:ok, %File.Stat{type: :regular, mtime: mtime, size: size}} <-
+          [File.stat(path, time: :posix)],
         mtime >= since,
-        do: File.rm(path)
-
-    :ok
+        do: %{path: path, size: size}
   end
 
   defp ls(dir) do
@@ -330,6 +340,31 @@ defmodule MWTClient.Sandbox.HandoffStore do
         ] ++ Guest.git_env()
       )
     end)
+  end
+
+  @doc """
+  Runs `fun` with the environment for git in the store that writes what it
+  makes into your repository's objects (`repo`), for a landing: the same
+  view as `view/2` gives, the same none of your configuration, so a merge
+  works out here as the preview showed it, no merge driver of yours run
+  on the VM's files, and the tree it makes is in your repository for the
+  commit.
+  """
+  @spec into(Path.t(), Path.t(), ([{String.t(), String.t()}] -> result)) :: result
+        when result: term()
+  def into(store, repo, fun) do
+    case objects(repo) do
+      nil ->
+        {:error, "That repository is gone."}
+
+      objects ->
+        fun.(
+          [
+            {"GIT_OBJECT_DIRECTORY", objects},
+            {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.join(store, "objects")}
+          ] ++ Guest.git_env()
+        )
+    end
   end
 
   @doc "Keeps each submitted revision reachable independently of its moving branch."

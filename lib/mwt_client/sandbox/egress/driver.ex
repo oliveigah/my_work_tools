@@ -172,6 +172,8 @@ defmodule MWTClient.Sandbox.Egress.Driver do
     * `:silent` - the client said nothing; the server speaks first;
     * `:not_tls` - plain bytes no driver reads;
     * `:no_name` - TLS to an address, naming no host for a certificate;
+    * `:bad_hello` - TLS whose ClientHello MWT couldn't read whole (the
+      core refuses it before any driver could run);
     * `{:protocols, names}` - TLS offering only protocols no driver speaks;
     * `:inside_tls` - TLS MWT ended, with nothing inside a driver reads.
 
@@ -183,6 +185,7 @@ defmodule MWTClient.Sandbox.Egress.Driver do
           | :silent
           | :not_tls
           | :no_name
+          | :bad_hello
           | {:protocols, [String.t()]}
           | :inside_tls
 
@@ -597,6 +600,7 @@ defmodule MWTClient.Sandbox.Egress.Driver do
   def why(:silent), do: "the server speaks first"
   def why(:not_tls), do: "it isn't TLS"
   def why(:no_name), do: "TLS to an address, naming no host"
+  def why(:bad_hello), do: "its TLS ClientHello couldn't be read whole"
   def why(:inside_tls), do: "not HTTP inside its TLS · passed on decrypted, looked through"
 
   # The names are the VM's bytes: only visible ASCII is written out.

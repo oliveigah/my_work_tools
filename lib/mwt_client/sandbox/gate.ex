@@ -45,6 +45,7 @@ defmodule MWTClient.Sandbox.Gate do
 
   alias MWTClient.Sandbox.{
     CertificateAuthority,
+    Chunked,
     Decision,
     Destinations,
     Dns,
@@ -139,6 +140,13 @@ defmodule MWTClient.Sandbox.Gate do
         firewall: Map.get(state, :firewall) || Firewall.new(),
         forms: forms,
         secrets: Secrets.new(forms),
+        # A header's name reaches the host in lower case, whatever the VM
+        # wrote (`Driver.Http1` folds it; HTTP/2 requires it): what a
+        # value in one is looked for as (`carried/2`).
+        name_secrets:
+          Secrets.new(
+            for({label, values} <- forms, do: {label, Enum.map(values, &String.downcase/1)})
+          ),
         placeholders: placeholders,
         tunnel_secrets:
           Secrets.new(for({name, p} <- placeholders, do: {{:placeholder, name}, [p]}) ++ forms),
@@ -885,11 +893,14 @@ defmodule MWTClient.Sandbox.Gate do
   grant opened by a name it lists goes on, when it is TLS, only with a
   name MWT answered for that address and the grant covers, read or not:
   an address shared by many names (a load balancer, an ingress) opens for
-  the grant's names only.
+  the grant's names only. TLS naming no host (`sni` is `:nameless`) goes
+  on only under a grant that lists the address itself; bytes that aren't
+  TLS (`sni` nil) name nothing to check.
   """
   def route(username, ip, port, sni, under \\ nil, fixed \\ nil) do
     view = view(username)
-    destination = sni || to_string(:inet.ntoa(Destinations.unmap(ip)))
+    name = if is_binary(sni), do: sni
+    destination = name || to_string(:inet.ntoa(Destinations.unmap(ip)))
 
     cond do
       isolated?(username, view) ->
@@ -900,18 +911,18 @@ defmodule MWTClient.Sandbox.Gate do
       # the VM's word only. A fixed call's address is MWT's own: it
       # resolved the call's host itself (`Egress.FixedCall`), and keeps no
       # record of it that a connection of the VM's could use.
-      fixed == nil && sni && Firewall.trusted?(view.firewall, sni) &&
-          not answered_name?(username, ip, sni) ->
+      fixed == nil && name && Firewall.trusted?(view.firewall, name) &&
+          not answered_name?(username, ip, name) ->
         log(username, %{
           outcome: :blocked,
-          summary: "#{sni} to #{:inet.ntoa(ip)}, an address MWT didn't resolve for it · refused",
+          summary: "#{name} to #{:inet.ntoa(ip)}, an address MWT didn't resolve for it · refused",
           host: destination,
           port: port
         })
 
         :refuse
 
-      sni && observe(username, {:host, sni, port}) != :pass ->
+      name && observe(username, {:host, name, port}) != :pass ->
         :refuse
 
       observe(username, {:upload, destination, port, 0, 0}) != :pass ->
@@ -922,17 +933,22 @@ defmodule MWTClient.Sandbox.Gate do
         {:intercept, tunnel_watch(view, ip, destination)}
 
       grant = name_mismatch(username, view, under, ip, port, sni) ->
+        summary =
+          case name do
+            nil -> "TLS naming no host, and #{grant.name} opens this address by name only"
+            name -> "#{name} isn't a name MWT answered for this address under #{grant.name}"
+          end
+
         log(username, %{
           outcome: :blocked,
-          summary:
-            "#{sni} isn't a name MWT answered for this address under #{grant.name} · refused",
+          summary: summary <> " · refused",
           host: destination,
           port: port
         })
 
         :refuse
 
-      sni && Policy.reads?(view.grants, sni) ->
+      name && Policy.reads?(view.grants, name) ->
         {:intercept, tunnel_watch(view, ip, destination)}
 
       true ->
@@ -941,16 +957,24 @@ defmodule MWTClient.Sandbox.Gate do
   end
 
   # The network grant `id` when it opened `ip` by a name it lists and `sni`
-  # isn't one MWT answered for that address and the grant covers; nil when
-  # the name fits, there is none, or an address the grant lists opened it.
+  # isn't one MWT answered for that address and the grant covers, or names
+  # nothing (`:nameless`: only an address the grant lists fits then); nil
+  # when the name fits, there is nothing to check, or an address the grant
+  # lists opened it.
   defp name_mismatch(_username, _view, _id, _ip, _port, nil), do: nil
 
   defp name_mismatch(username, view, id, ip, port, sni) when is_binary(id) do
     case Enum.find(view.grants, &(&1.id == id)) do
       %Grant{kind: :network, internet: false} = grant ->
-        sni = String.downcase(sni)
-        names = Map.get(answered_for(username, ip), Destinations.unmap(ip), [])
-        answered = if sni in names, do: %{Destinations.unmap(ip) => [sni]}, else: %{}
+        answered =
+          with sni when is_binary(sni) <- sni,
+               sni = String.downcase(sni),
+               names = Map.get(answered_for(username, ip), Destinations.unmap(ip), []),
+               true <- sni in names do
+            %{Destinations.unmap(ip) => [sni]}
+          else
+            _nameless_or_unanswered -> %{}
+          end
 
         fits? =
           Enum.any?(grant.destinations, fn text ->
@@ -1382,6 +1406,9 @@ defmodule MWTClient.Sandbox.Gate do
     %{out: Secrets.new(view.forms ++ elsewhere ++ made_elsewhere), grant: nil}
   end
 
+  # The grant whose real value a request carries: in its path, its body
+  # (as the host reads a chunked one too), a header's value, or a header's
+  # name, in the lower case the host gets it in.
   defp carried(view, request) do
     case view.secrets do
       nil ->
@@ -1389,16 +1416,21 @@ defmodule MWTClient.Sandbox.Gate do
 
       secrets ->
         texts =
-          [request.path, request.body] ++
+          [request.path, request.body, Chunked.read(request.headers, request.body)] ++
             Enum.map(request.headers, fn {_name, value} -> value end)
 
-        Enum.find_value(texts, fn text ->
-          case Secrets.find(secrets, text || "") ||
-                 Secrets.find(secrets, Placeholder.decoded(text || "") || "") do
-            {:value, name} -> name
-            nil -> nil
-          end
-        end)
+        names = for {name, _value} <- request.headers, do: String.downcase(name)
+
+        found =
+          Enum.find_value(texts, fn text ->
+            Secrets.find(secrets, text || "") ||
+              Secrets.find(secrets, Placeholder.decoded(text || "") || "")
+          end) || Enum.find_value(names, &Secrets.find(Map.get(view, :name_secrets), &1))
+
+        case found do
+          {:value, name} -> name
+          _none -> nil
+        end
     end
   end
 

@@ -18,7 +18,11 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1.WebSocket do
   client's extensions offer out of the handshake (`Http1`), so no message
   comes compressed past reading.
 
-  **The host's frames** go to the VM as they came: they are only read.
+  **The host's frames** go to the VM as they came, unmasked as a server's
+  are: each header as it came (`{:frame, header}`) and its payload
+  (`{:payload, text}`), so the driver looks through a message's text as
+  one stream for what mustn't reach the VM, a value split across frames
+  included, before its bytes go.
 
   **What the log keeps** of each side (`log/1`): its messages, one a line,
   text as it is, the rest in words (`[binary, 12 bytes]`, `[close 1000
@@ -52,9 +56,9 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1.WebSocket do
   @opaque t :: %__MODULE__{}
 
   @typedoc """
-  What to send up for the VM's frames, in order: a frame's header, MWT's
-  own (`:frame`), and its payload unmasked, the VM's text (`:payload`).
-  The host's side gives none: its bytes go to the VM as they came.
+  A side's frames, in order: a frame's header (`:frame`), for the VM's
+  MWT's own, masked with zeros, for the host's the one that came; and its
+  payload unmasked (`:payload`).
   """
   @type part :: {:frame, binary()} | {:payload, binary()}
 
@@ -92,8 +96,13 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1.WebSocket do
       when opcode in @opcodes and masked? == (reader.side == :vm) and
              (opcode not in @control or (fin == 1 and length <= 125)) ->
         frame = %{fin: fin, opcode: opcode, left: length, key: key, offset: 0}
-        out = if reader.side == :vm, do: [{:frame, written(fin, opcode, length)} | out], else: out
-        payload(%{began(reader, frame) | frame: frame, buffer: rest}, out)
+
+        header =
+          if reader.side == :vm,
+            do: written(fin, opcode, length),
+            else: binary_part(buffer, 0, byte_size(buffer) - byte_size(rest))
+
+        payload(%{began(reader, frame) | frame: frame, buffer: rest}, [{:frame, header} | out])
 
       _not_a_frame_read_here ->
         {:broken, Enum.reverse(out), buffer, %{reader | buffer: ""}}
@@ -106,7 +115,7 @@ defmodule MWTClient.Sandbox.Egress.Driver.Http1.WebSocket do
     take = min(frame.left, byte_size(buffer))
     <<chunk::binary-size(take), rest::binary>> = buffer
     text = if frame.key, do: unmask(chunk, frame.key, frame.offset), else: chunk
-    out = if reader.side == :vm and take > 0, do: [{:payload, text} | out], else: out
+    out = if take > 0, do: [{:payload, text} | out], else: out
     reader = keep(reader, frame, text)
     frame = %{frame | left: frame.left - take, offset: frame.offset + take}
 

@@ -515,6 +515,66 @@ defmodule MWTClient.Sandbox.EgressLeaksTest do
       assert isolated(username) == nil
     end
 
+    # The host joins a chunked body's chunks: so does what MWT looks at.
+    test "split across two chunks of the body is refused", %{
+      username: username,
+      proxy: proxy,
+      ca: ca,
+      github: github
+    } do
+      :ok = Sandbox.firewall_set(username, {:action, :credential_leak, :alert})
+      half = div(byte_size(github.placeholder), 2)
+      <<one::binary-size(half), two::binary>> = github.placeholder
+
+      response =
+        https(proxy, ca, "api.github.com", [
+          "POST /x HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\n" <>
+            chunk("note=" <> one) <> chunk(two) <> "0\r\n\r\n"
+        ])
+
+      assert response =~ "mwt_placeholder_blocked"
+      refute_receive {:upstream_got, _}, 300
+      assert logged?(username, ~r/GitHub placeholder sent to api\.github\.com · blocked/)
+    end
+
+    test "split across two chunks past the first 64 KiB is cut before it goes", %{
+      username: username,
+      proxy: proxy,
+      ca: ca,
+      github: github
+    } do
+      half = div(byte_size(github.placeholder), 2)
+      <<one::binary-size(half), two::binary>> = github.placeholder
+
+      # Far past what MWT reads before deciding, so it is looked for as the
+      # body streams.
+      https(
+        proxy,
+        ca,
+        "api.github.com",
+        "POST /x HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\n" <>
+          chunk(String.duplicate("a", 200_000)) <>
+          chunk("x" <> one) <> chunk(two <> "y") <> "0\r\n\r\n"
+      )
+
+      assert_receive {:upstream_got, got}, 5_000
+      refute got =~ two
+      assert isolated(username) == :credential_leak
+    end
+
+    test "as a header's name is refused", %{
+      username: username,
+      proxy: proxy,
+      ca: ca,
+      github: github
+    } do
+      :ok = Sandbox.firewall_set(username, {:action, :credential_leak, :alert})
+      response = https(proxy, ca, "api.github.com", get("/x", ["X-#{github.placeholder}: 1"]))
+
+      assert response =~ "mwt_placeholder_blocked"
+      refute_receive {:upstream_got, _}, 300
+    end
+
     test "past the first 64 KiB of the body is cut before it goes", %{
       username: username,
       proxy: proxy,
@@ -570,6 +630,29 @@ defmodule MWTClient.Sandbox.EgressLeaksTest do
                @real
     end
 
+    test "as a header's name, or split across two chunks of the body, is refused", %{
+      username: username,
+      proxy: proxy,
+      ca: ca
+    } do
+      grant = token(username)
+      :ok = Sandbox.firewall_set(username, {:action, :real_value, :alert})
+      response = https(proxy, ca, "api.github.com", get("/user", ["X-#{@real}: 1"]))
+      assert response =~ "mwt_value_blocked"
+
+      <<one::binary-size(10), two::binary>> = @real
+
+      response =
+        https(proxy, ca, "api.github.com", [
+          "POST /gists HTTP/1.1\r\nHost: api.github.com\r\n" <>
+            "Authorization: token #{grant.placeholder}\r\nTransfer-Encoding: chunked\r\n\r\n" <>
+            chunk(one) <> chunk(two) <> "0\r\n\r\n"
+        ])
+
+      assert response =~ "mwt_value_blocked"
+      refute_receive {:upstream_got, _}, 300
+    end
+
     test "past the first 64 KiB of the body is cut before it goes", %{
       username: username,
       proxy: proxy,
@@ -594,6 +677,8 @@ defmodule MWTClient.Sandbox.EgressLeaksTest do
       assert isolated(username) == :real_value
     end
   end
+
+  defp chunk(data), do: Integer.to_string(byte_size(data), 16) <> "\r\n" <> data <> "\r\n"
 
   ## Tunnels
 
@@ -647,9 +732,10 @@ defmodule MWTClient.Sandbox.EgressLeaksTest do
           <<0x16>> <> "GET / HTTP/1.1\r\nAuthorization: token #{grant.placeholder}\r\n\r\n"
         )
 
-      # A first byte of 0x16 has MWT wait up to 5 s for a TLS record whole.
+      # A first byte of 0x16 has MWT wait up to 5 s for a TLS record whole;
+      # one that never comes is refused, nothing connected to, and its
+      # bytes looked through all the same.
       assert {:error, :closed} = :gen_tcp.recv(socket, 0, 10_000)
-      assert_receive {:server_closed, _reason}, 10_000
       refute_received {:server_got, _}
       assert isolated(username) == :credential_leak
     end

@@ -6,7 +6,8 @@ defmodule MWTClient.Sandbox.Placeholder do
   The two are one module so they can't disagree: what `carrier/3` finds is
   what `swap/4` replaces. A placeholder is long and random, so a plain
   substring is unambiguous. It is looked for in each header as sent, and
-  inside a `Basic` credential (the scheme in any case), which is how git and
+  in its name, in any case, as names go in lower case; and inside a
+  `Basic` credential (the scheme in any case), which is how git and
   `curl -u` send a password.
 
   The real value goes only into the grant's **carriers**, the headers it
@@ -28,6 +29,9 @@ defmodule MWTClient.Sandbox.Placeholder do
 
       iex> basic = "basic " <> Base.encode64("git:mwt_x")
       iex> MWTClient.Sandbox.Placeholder.in?([{"x-other", basic}], "mwt_x")
+      true
+
+      iex> MWTClient.Sandbox.Placeholder.in?([{"x-mwt_x", "1"}], "MWT_X")
       true
 
       iex> MWTClient.Sandbox.Placeholder.in?([{"accept", "*/*"}], "mwt_x")
@@ -117,10 +121,13 @@ defmodule MWTClient.Sandbox.Placeholder do
     end
   end
 
-  defp holds?({_name, header}, placeholder),
+  # A header's name goes in lower case, whatever the VM wrote: a
+  # placeholder in one is looked for so.
+  defp holds?({name, header}, placeholder),
     do:
       String.contains?(header, placeholder) or
-        String.contains?(decoded(header) || "", placeholder)
+        String.contains?(decoded(header) || "", placeholder) or
+        String.contains?(String.downcase(name), String.downcase(placeholder))
 
   defp basic(value) do
     with [scheme, encoded] <- String.split(value, " ", parts: 2),

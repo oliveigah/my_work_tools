@@ -133,6 +133,44 @@ defmodule MWTClient.Sandbox.EgressPlainHttpTest do
     refute_received {:host_got, _}
   end
 
+  # A client may write its request line in pieces: it is read all the
+  # same, not taken for bytes no driver reads and passed on unread.
+  test "a request line split over segments is read as HTTP", %{proxy: proxy} do
+    socket = connect(proxy)
+    :ok = :inet.setopts(socket, nodelay: true)
+    :ok = :gen_tcp.send(socket, "GET /d")
+    Process.sleep(100)
+    :ok = :gen_tcp.send(socket, "ns HTTP/1.1\r\nhost: dns.google\r\n\r\n")
+
+    assert SandboxProxy.read_answer(socket, :gen_tcp) =~ "403"
+    refute_received {:host_got, _}
+    refute_received {:upstream, _}
+  end
+
+  # TLS whose ClientHello MWT can't read whole names a host MWT can't
+  # know: refused, before anything is connected to, never passed on as
+  # bytes that aren't TLS.
+  test "TLS that begins with a ClientHello cut short is refused", %{
+    username: username,
+    proxy: proxy
+  } do
+    {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", proxy, [:binary, active: false])
+    :ok = :gen_tcp.send(socket, "CONNECT #{@address}:443 HTTP/1.1\r\n\r\n")
+    {:ok, "HTTP/1.1 200" <> _} = :gen_tcp.recv(socket, 0, 5_000)
+
+    # A record that says 256 bytes, of a ClientHello that says more.
+    :ok = :gen_tcp.send(socket, <<0x16, 3, 1, 1::16, 1, 4096::24, 3, 3>>)
+    :ok = :gen_tcp.shutdown(socket, :write)
+
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, 5_000)
+    refute_received {:upstream, _}
+
+    assert %{outcome: :blocked, summary: summary} =
+             event(username, &(&1.outcome == :blocked and &1.host == @address))
+
+    assert summary =~ "ClientHello MWT couldn't read whole"
+  end
+
   test "a placeholder never goes over plain HTTP, even to a host its grant lists", %{
     username: username,
     proxy: proxy

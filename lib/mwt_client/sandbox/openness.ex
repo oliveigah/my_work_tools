@@ -162,12 +162,30 @@ defmodule MWTClient.Sandbox.Openness do
   defp fed?({:pipe, commands}, in?), do: Enum.any?(commands, &Enum.any?(&1.all, in?))
   defp fed?(_stdin, _in?), do: false
 
+  # The options before a tool's subcommand that take the next word, each
+  # tool's own: their values are no subcommand (`kubectl -n prod exec`).
+  @kube_globals ~w(-n --namespace --context --cluster --user -s --server --kubeconfig --token
+    --as --as-group --as-uid --request-timeout --certificate-authority --client-certificate
+    --client-key --tls-server-name --cache-dir --log-dir --log-file -v --v --vmodule --profile
+    --profile-output --password --username)
+  @globals %{
+    "kubectl" => @kube_globals,
+    "oc" => @kube_globals,
+    "docker" => ~w(-H --host -c --context --config -l --log-level --tlscacert --tlscert --tlskey),
+    "podman" =>
+      ~w(-c --connection --url --identity --root --runroot --storage-driver --storage-opt
+        --log-level --cgroup-manager --conmon --events-backend --hooks-dir --imagestore
+        --network-cmd-path --network-config-dir --runtime --runtime-flag --ssh --tmpdir
+        --volumepath --module --out),
+    "nerdctl" =>
+      ~w(-n --namespace -a --address -H --host --snapshotter --storage-driver --cgroup-manager
+        --data-root --cni-path --cni-netconfpath --hosts-dir)
+  }
+
   # Tools that run what they are given, by their own grammar.
   defp tool_position(%{words: [program | args]} = run, in?) do
     name = if program.literal?, do: Path.basename(program.text)
-
-    sub =
-      Enum.find_value(args, &((&1.literal? and not String.starts_with?(&1.text, "-")) && &1.text))
+    sub = subcommand(args, Map.get(@globals, name, []))
 
     cond do
       name == "ssh" and Enum.any?(args, in?) ->
@@ -196,6 +214,37 @@ defmodule MWTClient.Sandbox.Openness do
 
   defp tool_position(_run, _in?), do: nil
 
+  # The first word that is neither an option nor the value of one that
+  # takes the next word.
+  defp subcommand([], _globals), do: nil
+
+  defp subcommand([word | rest], globals) do
+    cond do
+      word.literal? and word.text in globals -> subcommand(Enum.drop(rest, 1), globals)
+      word.literal? and not String.starts_with?(word.text, "-") -> word.text
+      true -> subcommand(rest, globals)
+    end
+  end
+
+  # A word's literal start, before anything in it expands.
+  defp lead(%{parts: parts}) do
+    parts
+    |> Enum.take_while(fn
+      {kind, _text} when kind in [:lit, :bare] -> true
+      _expands -> false
+    end)
+    |> Enum.map_join(&elem(&1, 1))
+  end
+
+  # The value an option word holds past its first `skip` bytes
+  # (`-fFILE`, `--file=FILE`): the word, its text from there.
+  defp attached(word, skip),
+    do: %{word | text: binary_part(word.text, skip, byte_size(word.text) - skip)}
+
+  # Whether an option letter at `at` in its bundle has its value attached:
+  # more of the word follows it, literal or not.
+  defp attached?(word, lead, at), do: byte_size(lead) > at + 1 or not word.literal?
+
   # After `--`, kubectl exec's command; with none, anywhere.
   defp container_command?(args, in?) do
     case Enum.split_while(args, &(not (&1.literal? and &1.text == "--"))) do
@@ -204,29 +253,82 @@ defmodule MWTClient.Sandbox.Openness do
     end
   end
 
-  # awk's program: `-f FILE`'s file, `-e`/`--source` text, or the first
-  # operand.
+  # awk's program: what `-f`, `-i` and `-l` (files, an extension) or
+  # `-e`, `-E` and `--source` (text) are given, as the next word or
+  # attached (`-fFILE`, `--file=FILE`), or the first operand. `-F` and
+  # `-v` take a value, which is no program.
+  @awk_program_long ~w(--file --source --exec --include --load)
+  @awk_value_long ~w(--assign --field-separator)
+
   defp awk_program(args), do: awk_program(args, [])
 
   defp awk_program([], found), do: found
 
-  defp awk_program([%{literal?: true, text: flag}, value | rest], found)
-       when flag in ["-f", "-e", "--source", "--file", "-E"],
-       do: awk_program(rest, [value | found])
-
-  defp awk_program([%{literal?: true, text: flag}, _value | rest], found)
-       when flag in ["-F", "-v", "--assign", "--field-separator"],
-       do: awk_program(rest, found)
-
-  defp awk_program([%{literal?: true, text: "--"}, program | _], []), do: [program]
-
   defp awk_program([word | rest], found) do
+    lead = lead(word)
+    {long, equals} = long_option(lead)
+
     cond do
-      word.literal? and String.starts_with?(word.text, "-") -> awk_program(rest, found)
-      found == [] -> [word]
-      true -> found
+      word.literal? and lead == "--" ->
+        if found == [], do: Enum.take(rest, 1), else: found
+
+      long in @awk_program_long and equals ->
+        awk_program(rest, [attached(word, byte_size(long) + 1) | found])
+
+      long in @awk_program_long and word.literal? ->
+        awk_program(Enum.drop(rest, 1), Enum.take(rest, 1) ++ found)
+
+      long in @awk_value_long and not equals and word.literal? ->
+        awk_program(Enum.drop(rest, 1), found)
+
+      long != nil ->
+        awk_program(rest, found)
+
+      lead =~ ~r/\A-[A-Za-z]/ ->
+        awk_bundle(word, lead, 1, rest, found)
+
+      found == [] ->
+        [word]
+
+      true ->
+        found
     end
   end
+
+  defp awk_bundle(_word, lead, at, rest, found) when at >= byte_size(lead),
+    do: awk_program(rest, found)
+
+  defp awk_bundle(word, lead, at, rest, found) do
+    case binary_part(lead, at, 1) do
+      letter when letter in ~w(f e E i l) ->
+        if attached?(word, lead, at),
+          do: awk_program(rest, [attached(word, at + 1) | found]),
+          else: awk_program(Enum.drop(rest, 1), Enum.take(rest, 1) ++ found)
+
+      letter when letter in ~w(F v) ->
+        if attached?(word, lead, at),
+          do: awk_program(rest, found),
+          else: awk_program(Enum.drop(rest, 1), found)
+
+      # An optional value, attached only: the rest of the bundle.
+      letter when letter in ~w(d D L o p) ->
+        awk_program(rest, found)
+
+      _flag ->
+        awk_bundle(word, lead, at + 1, rest, found)
+    end
+  end
+
+  # A long option's name and whether its value is attached (`--file=x`);
+  # nil for a word that isn't one.
+  defp long_option("--" <> _ = lead) when byte_size(lead) > 2 do
+    case :binary.split(lead, "=") do
+      [name, _value] -> {name, true}
+      [name] -> {name, false}
+    end
+  end
+
+  defp long_option(_lead), do: {nil, false}
 
   # sed's script holds the value, or a script that runs what it reads
   # (`e`) is given it as a file or on stdin.
@@ -238,21 +340,66 @@ defmodule MWTClient.Sandbox.Openness do
          (Enum.any?(operands, in?) or fed?(run.stdin, in?)))
   end
 
+  # sed's scripts: what `-e` and `-f` are given, as the next word or
+  # attached (`-eSCRIPT`, `-ne SCRIPT`, `--expression=SCRIPT`), or with
+  # none the first operand; the rest are its files.
   defp sed_args([], scripts, operands), do: {scripts, Enum.reverse(operands)}
 
-  defp sed_args([%{literal?: true, text: flag}, script | rest], scripts, operands)
-       when flag in ["-e", "--expression", "-f", "--file"],
-       do: sed_args(rest, [script | scripts], operands)
-
-  defp sed_args([%{literal?: true, text: flag}, _n | rest], scripts, operands)
-       when flag in ["-l", "--line-length"],
-       do: sed_args(rest, scripts, operands)
-
   defp sed_args([word | rest], scripts, operands) do
+    lead = lead(word)
+    {long, equals} = long_option(lead)
+
     cond do
-      word.literal? and String.starts_with?(word.text, "-") -> sed_args(rest, scripts, operands)
-      scripts == [] and operands == [] -> sed_args(rest, [word], operands)
-      true -> sed_args(rest, scripts, [word | operands])
+      word.literal? and lead == "--" ->
+        case {scripts, rest} do
+          {[], [script | files]} -> {[script], Enum.reverse(operands) ++ files}
+          _scripts -> {scripts, Enum.reverse(operands) ++ rest}
+        end
+
+      long in ["--expression", "--file"] and equals ->
+        sed_args(rest, [attached(word, byte_size(long) + 1) | scripts], operands)
+
+      long in ["--expression", "--file"] and word.literal? ->
+        sed_args(Enum.drop(rest, 1), Enum.take(rest, 1) ++ scripts, operands)
+
+      long == "--line-length" and not equals and word.literal? ->
+        sed_args(Enum.drop(rest, 1), scripts, operands)
+
+      long != nil ->
+        sed_args(rest, scripts, operands)
+
+      lead =~ ~r/\A-[A-Za-z]/ ->
+        sed_bundle(word, lead, 1, rest, scripts, operands)
+
+      scripts == [] and operands == [] ->
+        sed_args(rest, [word], operands)
+
+      true ->
+        sed_args(rest, scripts, [word | operands])
+    end
+  end
+
+  defp sed_bundle(_word, lead, at, rest, scripts, operands) when at >= byte_size(lead),
+    do: sed_args(rest, scripts, operands)
+
+  defp sed_bundle(word, lead, at, rest, scripts, operands) do
+    case binary_part(lead, at, 1) do
+      letter when letter in ["e", "f"] ->
+        if attached?(word, lead, at),
+          do: sed_args(rest, [attached(word, at + 1) | scripts], operands),
+          else: sed_args(Enum.drop(rest, 1), Enum.take(rest, 1) ++ scripts, operands)
+
+      "l" ->
+        if attached?(word, lead, at),
+          do: sed_args(rest, scripts, operands),
+          else: sed_args(Enum.drop(rest, 1), scripts, operands)
+
+      # `-i`'s suffix, attached only: the rest of the bundle.
+      "i" ->
+        sed_args(rest, scripts, operands)
+
+      _flag ->
+        sed_bundle(word, lead, at + 1, rest, scripts, operands)
     end
   end
 

@@ -49,6 +49,50 @@ defmodule MWTClient.Sandbox.HandoffsLandingFilesTest do
     refute File.exists?(marker)
   end
 
+  # The VM wrote the handoff's `.gitattributes`: a filter or merge driver
+  # of yours it names runs neither as its merge is worked out nor as it is
+  # checked out, landed or undone.
+  test "no filter or merge driver of yours runs on the VM's files", %{
+    username: username,
+    mirror: mirror,
+    repo: repo,
+    base: base
+  } do
+    commit(repo, [{"c.txt", "one\ntwo\nthree\n"}], "a file both change")
+    ran = Path.join(base, "ran")
+    git(repo, ["config", "filter.vm.smudge", "sh -c 'echo smudge >> #{ran}; cat'"])
+    git(repo, ["config", "filter.vm.clean", "cat"])
+    git(repo, ["config", "merge.vm.driver", "sh -c 'echo merge >> #{ran}; exit 1'"])
+
+    one = slot(mirror, 1)
+    {0, _} = worktree(username, one, "new", %{"name" => "fix"})
+
+    commit(
+      one,
+      [
+        {".gitattributes", "* filter=vm merge=vm\n"},
+        {"c.txt", "ONE\ntwo\nthree\n"},
+        {"added.txt", "added\n"}
+      ],
+      "the fix"
+    )
+
+    {0, _} = Channel.answer("handoff", ask(one), username)
+
+    # Your branch moves: it lands as one commit, merged with yours.
+    commit(repo, [{"c.txt", "one\ntwo\nTHREE\n"}], "yours meanwhile")
+
+    assert {:ok, landed} = Handoffs.accept(username, 1, {:commit, "master"})
+    assert landed.accepted.worktree == repo
+    assert File.read!(Path.join(repo, "c.txt")) == "ONE\ntwo\nTHREE\n"
+    assert File.read!(Path.join(repo, "added.txt")) == "added\n"
+    refute File.exists?(ran)
+
+    assert {:ok, _} = Handoffs.undo(username, 1)
+    refute File.exists?(Path.join(repo, "added.txt"))
+    refute File.exists?(ran)
+  end
+
   test "a file git ignores where it would write stops it, named, and stays yours", %{
     username: username,
     mirror: mirror,

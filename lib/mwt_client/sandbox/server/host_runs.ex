@@ -468,12 +468,13 @@ defmodule MWTClient.Sandbox.Server.HostRuns do
   def command_approval(state, checked, grant) do
     pins = Map.get(checked, :pins, [])
     moved = moved(grant, pins)
+    pattern = command_pattern(checked.pattern, grant)
 
     waiting =
       Enum.filter(state.approvals, &(&1.status == :waiting and &1.kind == :command))
 
     if length(waiting) >= @max_waiting_commands and
-         not Enum.any?(waiting, &(&1.pattern == checked.pattern)) do
+         not Enum.any?(waiting, &(&1.pattern == pattern)) do
       {:error, :too_many}
     else
       {:ok,
@@ -489,7 +490,7 @@ defmodule MWTClient.Sandbox.Server.HostRuns do
          script: checked.script,
          dir: checked.dir,
          timeout: checked.timeout,
-         pattern: checked.pattern,
+         pattern: pattern,
          values: checked.values,
          call: checked[:call],
          definition: grant && Approval.digest(Grant.definition(grant)),
@@ -527,14 +528,28 @@ defmodule MWTClient.Sandbox.Server.HostRuns do
     end
   end
 
+  # What a run is, for one waiting to be joined: its script, folder, time
+  # limit and values (`HostCommand.check/4`'s), and what it runs under: the
+  # grant, whether the script is yours or the agent's, and how it is
+  # confined and with which credentials. The same text under another grant
+  # is another run.
+  defp command_pattern(checked, grant) do
+    "run " <>
+      Approval.digest_text(
+        {checked, grant && grant.id, if(grant, do: :grant, else: :agent), confine_of(grant)}
+      )
+  end
+
   @doc """
-  The same script, directory and limit as one waiting for its go-ahead
-  joins it.
+  The same run (`command_pattern/2`: script, directory, limit and values,
+  under the same grant, confined the same way) as one waiting for its
+  go-ahead joins it.
   """
   def hold_command(state, approval) do
     case Enum.find(state.approvals, fn other ->
            other.status == :waiting and other.kind == :command and other.stage == :run and
-             other.pattern == approval.pattern
+             other.pattern == approval.pattern and other.grant_id == approval.grant_id and
+             other.script_from == approval.script_from
          end) do
       %Approval{} = waiting ->
         joined = %{waiting | retries: waiting.retries + 1}

@@ -28,14 +28,21 @@ defmodule MWTClient.Sandbox.Accept do
   them under the change, untested with it: the preview counts them.
 
   Previews compute the commit's tree in a scratch folder (`HandoffStore`)
-  and change nothing. Landing works it out again in your repository,
-  checks the branch is still where the preview saw it, and moves it with
-  a compare-and-swap: a branch checked out in a worktree of yours by a
+  and change nothing. Landing works it out again the same way, with the
+  tree written into your repository (`HandoffStore.into/3`), checks the
+  branch is still where the preview saw it, and moves it with a
+  compare-and-swap: a branch checked out in a worktree of yours by a
   fast-forward there, which needs no uncommitted changes to tracked files
   and no file git doesn't track, ignored ones included, where it writes
   (`clear/4`); any other by `update-ref`. No hook runs (`HostGit`).
   Undo puts the branch back (or deletes a new one) while it still has the
   landed commit, never over a file git doesn't track either.
+
+  The handoff's files say how git treats them (`.gitattributes`), and the
+  VM wrote those: no merge driver or filter of your configuration runs on
+  them. The merge is worked out with none of your configuration, as for
+  the preview, and a checkout in your worktree (a landing's, an undo's)
+  turns off every filter your configuration defines (`untouched/3`).
   """
 
   alias MWTClient.Sandbox.{Handoff, HandoffStore, HostGit, Shown}
@@ -407,7 +414,8 @@ defmodule MWTClient.Sandbox.Accept do
       try do
         with {:ok, target} <- target(repo, destination),
              true <- target.tip == plan.tip or {:error, {:changed, target.branch}},
-             {:ok, again} <- plan(repo, handoff, head, target, [], opts),
+             {:ok, again} <-
+               HandoffStore.into(store, repo, &plan(store, handoff, head, target, &1, opts)),
              true <- again.as == plan.as or {:error, {:changed, target.branch}},
              :ok <- landable(again),
              {:ok, commit} <- landed_commit(repo, again, head, handoff.title),
@@ -454,10 +462,7 @@ defmodule MWTClient.Sandbox.Accept do
          # the VM's `.lfsconfig` says: not at landing (`git lfs pull` does it
          # after, from your remote).
          {:ok, _} <-
-           HostGit.run(path, ["merge", "--ff-only", "--no-overwrite-ignore", commit],
-             env: [{"GIT_LFS_SKIP_SMUDGE", "1"}],
-             seconds: 300
-           ) do
+           untouched(path, ["merge", "--ff-only", "--no-overwrite-ignore", commit], seconds: 300) do
       {:ok, %{kind: :merge, before: before, after: commit}}
     else
       [_ | _] = files -> {:error, {:pending, branch, path, files}}
@@ -491,7 +496,7 @@ defmodule MWTClient.Sandbox.Accept do
     with true <-
            (HostGit.branch(path) == branch and tip(path, branch) == after_) or {:error, :moved},
          {:ok, []} <- in_the_way(path, path, after_, before) do
-      case HostGit.run(path, ["reset", "--keep", before]) do
+      case untouched(path, ["reset", "--keep", before], []) do
         {:ok, _} -> :ok
         {:error, reason} -> {:error, reason}
       end
@@ -520,6 +525,58 @@ defmodule MWTClient.Sandbox.Accept do
   def undo(_repo, _accepted), do: {:error, :nothing_to_undo}
 
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:second)
+
+  # git checking the VM's files out in your worktree at `path`: `args`
+  # with every filter your configuration defines turned off for the
+  # command (`-c filter.NAME.smudge=` and the rest, empty), so a file
+  # whose attributes name one is written as it is in the commit; git-lfs
+  # fetches nothing either, a file it would being written as its pointer,
+  # for `git lfs pull` after. A filter whose name holds `=` can't be
+  # turned off so: then nothing is checked out.
+  defp untouched(path, args, opts) do
+    with {:ok, filters} <- filters(path) do
+      case Enum.find(filters, &String.contains?(&1, "=")) do
+        nil -> off(path, filters, args, opts)
+        driver -> {:error, unswitchable(driver)}
+      end
+    end
+  end
+
+  # The names of the filters your configuration defines, every scope's.
+  defp filters(path) do
+    case HostGit.run(
+           path,
+           ["config", "--null", "--name-only", "--get-regexp", ~S"^filter\..+\.[a-z]+$"],
+           ok: [0, 1]
+         ) do
+      {:ok, output} ->
+        names =
+          for name <- String.split(output, <<0>>, trim: true),
+              [_, driver] <- [Regex.run(~r/\Afilter\.(.+)\.[a-z]+\z/s, name)],
+              uniq: true,
+              do: driver
+
+        {:ok, names}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp unswitchable(driver),
+    do:
+      "Your git configuration has a filter named #{Shown.text(driver)}, which MWT can't turn " <>
+        "off while it writes the VM's files: land it on a new branch."
+
+  defp off(path, filters, args, opts) do
+    off =
+      for driver <- filters,
+          {key, value} <- [smudge: "", clean: "", process: "", required: "false"],
+          do: ["-c", "filter.#{driver}.#{key}=#{value}"]
+
+    lfs = {"GIT_LFS_SKIP_SMUDGE", "1"}
+    HostGit.run(path, List.flatten(off) ++ args, Keyword.update(opts, :env, [lfs], &[lfs | &1]))
+  end
 
   @doc "What stopped a landing, in words for you."
   @spec explain(problem()) :: String.t()

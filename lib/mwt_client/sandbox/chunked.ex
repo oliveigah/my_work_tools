@@ -35,6 +35,33 @@ defmodule MWTClient.Sandbox.Chunked do
   @spec decode(binary()) :: {:whole, binary()} | {:cut, binary()} | :error
   def decode(body), do: chunks(body, [])
 
+  @doc """
+  A request's body as its host reads it, for what is looked for in it: its
+  chunks' data when its headers (names in lower case) say it is chunked
+  and it decodes, as far as it came; else the bytes as they are. Nil when
+  that is the bytes as they are, which are looked through anyway.
+
+      iex> MWTClient.Sandbox.Chunked.read([{"transfer-encoding", "chunked"}], "3\\r\\nmwt\\r\\n2\\r\\n_x\\r\\n0\\r\\n\\r\\n")
+      "mwt_x"
+
+      iex> MWTClient.Sandbox.Chunked.read([], "3\\r\\nmwt")
+      nil
+  """
+  @spec read([{String.t(), String.t()}], binary() | nil) :: binary() | nil
+  def read(headers, body) when is_binary(body) do
+    chunked? =
+      Enum.any?(headers, fn {name, value} ->
+        name == "transfer-encoding" and String.downcase(value) =~ "chunked"
+      end)
+
+    with true <- chunked?,
+         {whole_or_cut, data} when whole_or_cut in [:whole, :cut] <- decode(body),
+         do: data,
+         else: (_ -> nil)
+  end
+
+  def read(_headers, nil), do: nil
+
   defp chunks(data, acc) do
     case :binary.split(data, "\r\n") do
       [line, rest] ->

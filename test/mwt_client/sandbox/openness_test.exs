@@ -156,7 +156,24 @@ defmodule MWTClient.Sandbox.OpennessTest do
           {~s(printf '%s' "$CMD" | sed 's/.*/&/e'), "sed script or what it runs"},
           {~s(kubectl run x --image="$CMD"), "in a container (kubectl run)"},
           {~s(bash -c 'eval "$CMD"'), "(eval) (behind bash -c)"},
-          {~s(trap "$CMD" EXIT), "(trap)"}
+          {~s(trap "$CMD" EXIT), "(trap)"},
+          # Past the values of the options before the subcommand.
+          {~s(kubectl -n prod exec web -- "$CMD"), "in a container (kubectl exec)"},
+          {~s(kubectl --context staging -n prod run x --image="$CMD"), "(kubectl run)"},
+          {~s(docker -H tcp://x run img "$CMD"), "in a container (docker run)"},
+          {~s(podman --connection box exec web "$CMD"), "in a container (podman exec)"},
+          # Options given their value attached, or after `=`.
+          {~s(awk -F"$SEP" "$CMD" data.csv), "awk program text"},
+          {~s(awk -vX=1 "$CMD"), "awk program text"},
+          {~s(awk -f"$CMD" data.csv), "awk program text"},
+          {~s(awk --source="$CMD" data.csv), "awk program text"},
+          {~s(awk -i "$CMD" '{print}'), "awk program text"},
+          {~s(sed -ne "$CMD" f), "sed script"},
+          {~s(sed -e"$CMD" f), "sed script"},
+          {~s(sed --expression="$CMD" f), "sed script"},
+          {~s(sed -i"$SUFFIX" "$CMD" f), "sed script"},
+          {~s(printf '%s' "$CMD" | sed -es/x/y/e), "sed script or what it runs"},
+          {~s(sed -n --expression=s/x/y/e -- "$CMD"), "sed script or what it runs"}
         ] do
       assert %{grade: :open, why: [why]} = command(script, "CMD: text: what"), script
       assert why =~ words, "#{script}: #{why}"
@@ -168,7 +185,14 @@ defmodule MWTClient.Sandbox.OpennessTest do
           ~s(awk '{print $1}' "$CMD"),
           ~s(sed 's/a/b/' "$CMD"),
           ~s(bash -c 'echo "$CMD"'),
-          ~s(X="$CMD" ./run.sh)
+          ~s(X="$CMD" ./run.sh),
+          ~s(kubectl -n "$CMD" get pods),
+          ~s(kubectl -n prod logs "$CMD"),
+          ~s(docker -H tcp://x logs "$CMD"),
+          ~s(awk -F"$CMD" '{print $1}' f),
+          ~s(awk -v X="$CMD" '{print X}' f),
+          ~s(sed -n -e 's/a/b/p' "$CMD"),
+          ~s(sed -i.bak 's/a/b/' "$CMD")
         ] do
       assert %{grade: :wide} = command(script, "CMD: text: what"), script
     end

@@ -187,6 +187,48 @@ defmodule MWTClient.Sandbox.EgressResponseTest do
       assert {^answer, :done} = run(response(), splits(answer) |> Enum.at(100))
     end
 
+    # A client decodes every gzip member, one after another: so does MWT,
+    # a value split across two members included.
+    test "every stream of an encoded body is decoded for the look" do
+      [left, right] = String.split(~s({"seen":"token #{@value}"}), "token ")
+
+      for {encoding, pack} <- [{"gzip", &:zlib.gzip/1}, {"deflate", &:zlib.compress/1}] do
+        packed = pack.(left <> "token ") <> pack.(right)
+
+        answer =
+          head(["content-encoding: #{encoding}", "content-length: #{byte_size(packed)}"]) <>
+            packed
+
+        for chunks <- [[answer] | Enum.take_every(splits(answer), 7)] do
+          {_out, ending} = run(response(), chunks)
+          assert ending == {:cut, {:found, {:value, "GitHub"}}}, encoding
+        end
+      end
+
+      # Bytes after the last stream that aren't another aren't passed on.
+      packed = :zlib.gzip("nothing here") <> "not gzip"
+      answer = head(["content-encoding: gzip", "content-length: #{byte_size(packed)}"]) <> packed
+      assert {_out, {:cut, :unreadable}} = run(response(), [answer])
+    end
+
+    test "an encoded body that decodes past the limit is cut" do
+      # 300 MiB of zeros, a few hundred KiB packed.
+      z = :zlib.open()
+      :ok = :zlib.deflateInit(z, :best_compression, :deflated, 31, 9, :default)
+      zeros = :binary.copy(<<0>>, 1024 * 1024)
+
+      packed =
+        IO.iodata_to_binary([
+          for(_ <- 1..300, do: :zlib.deflate(z, zeros)),
+          :zlib.deflate(z, [], :finish)
+        ])
+
+      :zlib.close(z)
+
+      answer = head(["content-encoding: gzip", "content-length: #{byte_size(packed)}"]) <> packed
+      assert {_out, {:cut, :unreadable}} = run(response(), [answer])
+    end
+
     test "an encoding MWT can't decode is refused before anything goes" do
       for encoding <- ["br", "zstd", "gzip, br"] do
         answer = head(["content-encoding: #{encoding}", "content-length: 3"]) <> "abc"

@@ -16,10 +16,11 @@ defmodule MWTClient.Sandbox.Routes do
   (`options/1`, Linux's `SO_BINDTODEVICE`), so a route that changes after
   the check still can't take it elsewhere.
 
-  It also knows this machine's own networks (`networks/0`): what its main
-  routing tables send somewhere more specific than the default route. An
-  address in one of them is never public (`MWTClient.Sandbox.Destinations`),
-  whatever range it is in.
+  It also knows this machine's own networks (`networks/0`): what any of
+  its routing tables sends somewhere more specific than the default route,
+  a VPN's that routes by policy from a table of its own (Tailscale's,
+  `wg-quick`'s) included. An address in one of them is never public
+  (`MWTClient.Sandbox.Destinations`), whatever range it is in.
   """
 
   @table __MODULE__
@@ -81,12 +82,15 @@ defmodule MWTClient.Sandbox.Routes do
 
   @doc """
   This machine's own networks, as `{address, prefix length}`: the routes of
-  its main IPv4 and IPv6 tables more specific than a default (`/8` and
+  all its IPv4 and IPv6 tables more specific than a default (`/8` and
   longer for IPv4, `/16` and longer for IPv6). Those are its LANs, the
   on-link IPv6 prefix that gives its neighbours global addresses included,
-  and what a VPN routes. Broader routes are defaults split in parts, as
-  OpenVPN's `0.0.0.0/1` and `128.0.0.0/1` are. Read with `ip -j route` on
-  Linux and kept a few seconds; none elsewhere, or when it can't be read.
+  its own addresses, and what a VPN routes, from the main table or one
+  its rules send to (Tailscale's `100.64.0.0/10` in table 52). Broader
+  routes are defaults split in parts, as OpenVPN's `0.0.0.0/1` and
+  `128.0.0.0/1` are. Read with `ip -j route show table all` on Linux and
+  `netstat -rn` on macOS, and kept a few seconds; none elsewhere, or when
+  it can't be read.
   """
   @spec networks() :: [{:inet.ip_address(), non_neg_integer()}]
   def networks do
@@ -114,11 +118,83 @@ defmodule MWTClient.Sandbox.Routes do
       {:unix, :linux} ->
         for family <- ["-4", "-6"],
             network <-
-              run("ip", ["-j", family, "route", "show", "table", "main"], &routes/1) || [],
+              run("ip", ["-j", family, "route", "show", "table", "all"], &routes/1) || [],
+            uniq: true,
+            do: network
+
+      {:unix, :darwin} ->
+        for family <- ["inet", "inet6"],
+            network <- run("netstat", ["-rn", "-f", family], &bsd_routes/1) || [],
+            uniq: true,
             do: network
 
       _other ->
         []
+    end
+  end
+
+  @doc """
+  The networks in what macOS's `netstat -rn` printed (`networks/0`), as
+  BSD writes them: octets left out are zero, and with no prefix length
+  the octets written say it (`192.168.1` is a `/24`); an IPv6 address's
+  zone (`%en0`) is no part of it.
+
+      iex> MWTClient.Sandbox.Routes.bsd_routes(\"""
+      ...> Routing tables
+      ...>
+      ...> Internet:
+      ...> Destination        Gateway            Flags               Netif Expire
+      ...> default            192.168.1.1        UGScg                 en0
+      ...> 100.64/10          link#25            UCS                 utun4
+      ...> 127                127.0.0.1          UCS                   lo0
+      ...> 192.168.1          link#6             UCS                   en0      !
+      ...> 10.8.0.4           link#25            UHS                 utun4
+      ...> 224.0.0/4          link#6             UmCS                  en0      !
+      ...> \""")
+      [{{100, 64, 0, 0}, 10}, {{127, 0, 0, 0}, 8}, {{192, 168, 1, 0}, 24}, {{10, 8, 0, 4}, 32}]
+
+      iex> MWTClient.Sandbox.Routes.bsd_routes(\"""
+      ...> Internet6:
+      ...> Destination                Gateway           Flags   Netif Expire
+      ...> default                    fe80::%utun0      UGcIg   utun0
+      ...> fd7a:115c:a1e0::/48        fe80::%utun4      UCS     utun4
+      ...> fe80::%lo0/64              fe80::1%lo0       UcI       lo0
+      ...> 2000::/3                   utun4             USc     utun4
+      ...> \""")
+      [{{64890, 4444, 41440, 0, 0, 0, 0, 0}, 48}, {{65152, 0, 0, 0, 0, 0, 0, 0}, 64}]
+  """
+  @spec bsd_routes(String.t()) :: [{:inet.ip_address(), non_neg_integer()}]
+  def bsd_routes(output) do
+    for line <- String.split(output, "\n"),
+        [destination | _] <- [String.split(line)],
+        destination =~ ~r/\A[0-9a-fA-F:.%a-z]+(\/\d+)?\z/,
+        network = destination |> bsd_destination() |> then(&(&1 && network(&1))),
+        network != nil,
+        do: network
+  end
+
+  # `192.168.1` as `192.168.1.0/24`, `100.64/10` as `100.64.0.0/10`, an
+  # IPv6 one without its zone.
+  defp bsd_destination(destination) do
+    [address | bits] = String.split(destination, "/", parts: 2)
+    address = address |> String.split("%", parts: 2) |> hd()
+
+    cond do
+      String.contains?(address, ":") ->
+        Enum.join([address | bits], "/")
+
+      address =~ ~r/\A\d{1,3}(\.\d{1,3}){0,3}\z/ ->
+        octets = String.split(address, ".")
+        whole = Enum.join(octets ++ List.duplicate("0", 4 - length(octets)), ".")
+
+        case bits do
+          [] when length(octets) == 4 -> whole
+          [] -> "#{whole}/#{8 * length(octets)}"
+          [bits] -> "#{whole}/#{bits}"
+        end
+
+      true ->
+        nil
     end
   end
 

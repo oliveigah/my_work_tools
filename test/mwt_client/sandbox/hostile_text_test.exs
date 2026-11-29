@@ -202,6 +202,8 @@ defmodule MWTClient.Sandbox.HostileTextTest do
       assert Tcp.sni(client_hello("API.GitHub.com")) == "api.github.com"
       assert Tcp.sni(client_hello("xn--bcher-kva.example")) == "xn--bcher-kva.example"
       assert Tcp.sni(client_hello("_dmarc.example.com")) == "_dmarc.example.com"
+      # Fully qualified, as the root's dot ends it: the same name.
+      assert Tcp.sni(client_hello("github.com.")) == "github.com"
     end
 
     test "is no name when it is anything else, so nothing is read or logged under it" do
@@ -213,7 +215,8 @@ defmodule MWTClient.Sandbox.HostileTextTest do
             "github.com evil.test",
             "bücher.example",
             ".github.com",
-            "github.com.",
+            "github.com..",
+            ".",
             String.duplicate("a", 300)
           ] do
         assert Tcp.sni(client_hello(name)) == nil, inspect(name)
@@ -660,9 +663,12 @@ defmodule MWTClient.Sandbox.HostileTextTest do
       assert git(context.repo, ["for-each-ref"]) == refs
       assert Path.wildcard(Path.join(context.store, "objects/**/tmp_*")) == []
 
-      # Under the limit, the same branch arrives.
+      # Under the limit, the same branch arrives, kept as the one pack it
+      # came in, however few objects: the limit bounds it whole.
       File.write!(Path.join(context.clone, "note.txt"), "more\n")
       assert {:ok, _handoff} = open(context, size_limit_mib: 16)
+      assert Path.wildcard(Path.join(context.store, "objects/??/*")) == []
+      assert [_ | _] = Path.wildcard(Path.join(context.store, "objects/pack/*.pack"))
     end
   end
 

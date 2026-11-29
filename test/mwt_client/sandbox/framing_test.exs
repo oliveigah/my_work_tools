@@ -8,6 +8,8 @@ defmodule MWTClient.Sandbox.FramingTest do
 
   alias MWTClient.Sandbox.Egress.Driver.Http1.Framing
 
+  doctest Framing
+
   # Feeds `pieces` in order: the body handed back, and all that came after
   # it, or `:error`; `{:more, body}` when the body hasn't ended.
   defp framed(headers, pieces), do: framed(Framing.request(headers), pieces, "")
@@ -86,5 +88,27 @@ defmodule MWTClient.Sandbox.FramingTest do
     assert Framing.done?(Framing.request([{"content-length", "0"}]))
     refute Framing.done?(Framing.request([{"content-length", "1"}]))
     refute Framing.done?(Framing.request(@chunked))
+  end
+
+  # What is looked through of a chunked body is what the host reads: its
+  # chunks' data, apart from their framing, however the bytes arrive.
+  test "a chunked body's parts are its framing and the data the host reads, at every split" do
+    body = "5;ext=1\r\nhello\r\n7\r\n, world\r\n0\r\nx-trailer: ok\r\n\r\n"
+
+    for at <- 0..(byte_size(body) - 1) do
+      <<one::binary-size(^at), two::binary>> = body
+      framing = Framing.request([{"transfer-encoding", "chunked"}])
+      {:more, ^one, next} = Framing.feed(framing, one)
+      {:done, ^two, ""} = Framing.feed(next, two)
+      parts = Framing.parts(framing, one) ++ Framing.parts(next, two)
+
+      assert Enum.map_join(parts, &elem(&1, 1)) == body
+      data = for {:data, bytes} <- parts, into: "", do: bytes
+      assert data == "hello, worldx-trailer: ok\r\n\r\n", inspect(at)
+    end
+
+    assert Framing.parts(Framing.request([{"content-length", "3"}]), "abc") == [data: "abc"]
+    assert Framing.chunked?(Framing.request([{"transfer-encoding", "chunked"}]))
+    refute Framing.chunked?(Framing.request([]))
   end
 end

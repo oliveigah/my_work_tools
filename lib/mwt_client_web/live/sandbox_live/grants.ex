@@ -14,7 +14,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
 
   import MWTClientWeb.SandboxLive.Components
 
-  alias MWTClient.Sandbox.{Firewall, Grant, Param, Presets, SavedRequest}
+  alias MWTClient.Sandbox.{Firewall, Grant, Openness, Param, Presets, SavedRequest}
 
   @durations [{15, "15 min"}, {60, "1 h"}, {240, "4 h"}, {"until_off", "Until off"}]
   @short_durations [{15, "15m"}, {60, "1h"}, {240, "4h"}, {"until_off", "Until off"}]
@@ -772,9 +772,12 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   attr :over, :any, default: nil, doc: "the resource it mediates and its name, `{resource, name}`"
 
   # One grant: what it is, in a few tags (the resource it is over; over a
-  # credential, its kind and where it runs; proposed, or how it starts),
-  # and how long it stays on and how its uses are approved.
+  # credential, its kind and where it runs; a fixed call's grade; proposed,
+  # or how it starts), and how long it stays on and how its uses are
+  # approved.
   def grant_row(assigns) do
+    assigns = assign(assigns, :openness, Openness.grade(assigns.grant))
+
     ~H"""
     <li
       id={"#{@prefix}-row-#{@grant.id}"}
@@ -804,6 +807,11 @@ defmodule MWTClientWeb.SandboxLive.Grants do
               id={"#{@prefix}-where-#{@grant.id}"}
               place={:machine}
             />
+            <.openness_badge
+              :if={@openness}
+              id={"#{@prefix}-openness-#{@grant.id}"}
+              grade={@openness.grade}
+            />
             <%= cond do %>
               <% Grant.proposed?(@grant) -> %>
                 <.proposed_badge grant={@grant} id={"#{@prefix}-origin-#{@grant.id}"} />
@@ -824,6 +832,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
         duration={@duration}
         mode={@mode}
         now={@now}
+        openness={@openness}
         short
       />
       <.link
@@ -849,8 +858,14 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   attr :now, DateTime, required: true
   attr :short, :boolean, default: false, doc: "the choices in short words, for a list"
 
+  attr :openness, :any,
+    default: nil,
+    doc: "a fixed call's grade (`MWTClient.Sandbox.Openness.grade/1`), nil for any other"
+
   # How long, how its uses are approved, and the switch. On, they change
-  # the grant there and then; off, they choose how it turns on.
+  # the grant there and then; off, they choose how it turns on. A fixed
+  # call that is wide or open asks before it is set to approve every use
+  # by itself, in one click.
   defp controls(assigns) do
     on? = Grant.on?(assigns.grant, assigns.now)
 
@@ -913,6 +928,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
         name="mode"
         values={@values}
         tone={:mode}
+        confirm={auto_confirm(@grant, @openness)}
       />
       <.switch
         id={"#{@id}-switch-#{@grant.id}"}
@@ -1039,6 +1055,51 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   defp start_approval(%Grant{start: :auto}), do: "every use going through without asking"
 
   defp start_approval(%Grant{}), do: "every use waiting for you"
+
+  attr :id, :string, required: true
+  attr :grade, :atom, required: true
+
+  # A fixed call's grade, as its page says it (`openness/1`).
+  defp openness_badge(assigns) do
+    ~H"""
+    <span
+      id={@id}
+      title={"How open: " <> Openness.meaning(@grade)}
+      class={[
+        "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold",
+        case @grade do
+          :open -> "border-bad/40 bg-bad-soft/40 text-bad"
+          :wide -> "border-warn/40 bg-warn-soft/40 text-warn-strong"
+          :narrow -> "border-line-soft bg-deep/40 text-muted"
+        end
+      ]}
+    >
+      <.icon
+        name={
+          if(@grade == :narrow,
+            do: "hero-check-circle-micro",
+            else: "hero-exclamation-triangle-micro"
+          )
+        }
+        class="size-3"
+      />
+      {Openness.words(@grade)}
+    </span>
+    """
+  end
+
+  # What to ask before a wide or open fixed call approves its own uses.
+  defp auto_confirm(%Grant{} = grant, %{grade: grade}) when grade in [:open, :wide] do
+    %{
+      "all" =>
+        "#{grant.name} is #{String.downcase(Openness.words(grade))}: " <>
+          Openness.meaning(grade) <>
+          " Approving every use by itself lets an agent run it with any values that allows, " <>
+          "without asking you. Approve every use by itself?"
+    }
+  end
+
+  defp auto_confirm(_grant, _openness), do: %{}
 
   ## One grant
 
@@ -1313,6 +1374,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
                 name="mode"
                 values={%{"id" => @grant.id}}
                 tone={:mode}
+                confirm={auto_confirm(@grant, Openness.grade(@grant))}
               />
             </div>
           </div>

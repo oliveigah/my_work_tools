@@ -119,7 +119,7 @@ programs running as you, beyond what
 | ------- | ------- |
 | The VM never holds a credential | placeholders, which MWT swaps for real values on the way out |
 | Nothing leaves the VM except through MWT, DNS included | the process running the VM has no network: its only ways out are MWT's sockets |
-| Nothing the VM writes runs on your machine unless you chose it | work comes back only as a handoff you land, and landing runs no hook; shared folders are copied one way, in; every command an agent asks to run waits for you |
+| Nothing the VM writes runs on your machine unless you chose it | work comes back only as a handoff you land, and landing runs no hook, filter or merge driver of yours; shared folders are copied one way, in; every command an agent asks to run waits for you |
 | A VM escape reaches no home folder and no network | the bubble msb runs in |
 | An approval shows what will happen, with nothing hidden | facts MWT works out itself, the agent's words kept apart, hidden text written out |
 | What you turned off stays off | a restart after a crash puts every grant back as it was (`UnlockState`); only unlocking starts grants from their start settings |
@@ -214,8 +214,10 @@ request, and puts a real value in only where a grant says.**
 
 1. **The destination first.** Loopback, link-local, cloud metadata and
    this machine's own addresses are refused. Private ranges (a VPN, a
-   LAN) open only under a network grant; public addresses under the
-   Internet's.
+   LAN), and whatever any of this machine's routing tables sends
+   somewhere more specific than its default (a VPN that routes by
+   policy, as Tailscale does, included), open only under a network
+   grant; public addresses under the Internet's.
 2. **Then reading.** MWT ends TLS with its own CA, which the VM trusts,
    when the host names itself and MWT has a driver for what is inside
    (HTTP/1.1, HTTP/2); plain HTTP is read too. Each request is decided
@@ -234,6 +236,18 @@ Decisions behind it:
   whole), and neither takes a connection MWT decrypted. Each protocol is
   a pure driver (`Egress.Driver`); the core does the rest the same way
   for every protocol (`Egress.Tcp`).
+- **What MWT can't tell is refused, not passed as bytes.** TLS whose
+  ClientHello it can't read whole (past 64 KiB, cut short, not done in 5
+  seconds) is closed, its bytes still looked through; TLS naming no host
+  goes on under a network grant only when the grant lists the address
+  itself, as a name proves nothing for it then. A request line split
+  over segments is read as HTTP all the same.
+- **What is looked through is what the other side reads.** Every gzip
+  member or zlib stream of an answer, decoded (bytes after the last that
+  aren't another, or past 256 MiB decoded, cut it); a chunked request
+  body's data apart from its chunk framing; a WebSocket's messages'
+  text, each side's, whether or not a value went into its handshake;
+  header names too, in the lower case the host gets them in.
 - **The path never waits on the server.** Connections are decided from a
   view the sandbox's server publishes, so a busy server slows no lookup
   or connection.
@@ -476,7 +490,10 @@ the VM                           your machine                  a Git server
 - **Landing** is a fast-forward to the handoff's own commit, the one its
   checks ran on, when the branch hasn't moved; otherwise one commit on
   top. It moves the branch with a compare-and-swap, never over your
-  changes, and no hook runs.
+  changes, and no hook runs. The handoff's `.gitattributes` are the VM's,
+  so no merge driver or filter of yours runs on its files: the merge is
+  worked out in MWT's store with none of your configuration, as the
+  preview is, and a checkout in your worktree turns your filters off.
 - **Commits are yours.** A clone takes your repository's `user.name` and
   `user.email`, and nothing in the history mentions the VM.
 - **More work happens in the handoff's thread, in Zed.** MWT doesn't

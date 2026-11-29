@@ -26,7 +26,14 @@ defmodule MWTClient.Sandbox.ScriptRuns do
       `ruby -e`, `php -r` are code, not files, and `python -m` a module;
       shell code given as literal text (`bash -c '…'`, `eval`, `trap`,
       `watch`, a here-document fed to a shell) is read in turn; `source
-      x`, `. x`; a file fed to a shell on stdin (`bash < x`, `cat x | sh`);
+      x`, `. x` (`--` and `-p PATH` before it); a file fed to a shell on
+      stdin (`bash < x`, `cat x | sh`); the files a shell reads before
+      its own (`--rcfile`, `--init-file`, `BASH_ENV=x` and `ENV=x` set
+      for it);
+    * a path into the machine's own folders (`/usr/bin/`) is one with its
+      `.` and `..` taken out, as the kernel finds it, so
+      `/usr/bin/../../tmp/x` is a file in `/tmp`; a wrapper is one by
+      its name or by such a path;
     * `cd` (and `pushd`) moves where later relative paths are, up to the
       end of the subshell, pipeline part or background job it is in. A
       `cd` whose failure doesn't stop what follows (no `&&`, no `|| exit`,
@@ -1092,15 +1099,18 @@ defmodule MWTClient.Sandbox.ScriptRuns do
   defp assignment(_word), do: nil
 
   # A wrapper by its name, or by its path in the machine's folders
-  # (`/usr/bin/env`); `./env` is a file of that name.
+  # (`/usr/bin/env`); `./env` and `/tmp/env` are files of that name.
   defp wrapper_name(nil), do: nil
 
   defp wrapper_name(text) do
     name = Path.basename(text)
-
-    if Map.has_key?(@wrappers, name) and (name == text or String.starts_with?(text, "/")),
-      do: name
+    if Map.has_key?(@wrappers, name) and (name == text or system_path?(text)), do: name
   end
+
+  # Whether a literal path is in the machine's own folders, its `.` and
+  # `..` taken out first.
+  defp system_path?(text),
+    do: String.starts_with?(text, "/") and String.starts_with?(Path.expand(text) <> "/", @system)
 
   defp wrapper(name, args, context) do
     spec = Map.fetch!(@wrappers, name)
@@ -1322,7 +1332,7 @@ defmodule MWTClient.Sandbox.ScriptRuns do
   defp program_file(word) do
     cond do
       not word.literal? -> [word]
-      String.starts_with?(word.text, @system) -> []
+      system_path?(word.text) -> []
       String.contains?(word.text, "/") -> [word]
       true -> []
     end
@@ -1341,8 +1351,19 @@ defmodule MWTClient.Sandbox.ScriptRuns do
     end
   end
 
-  defp sourced(command, [file | _]), do: {%{command | files: command.files ++ [file]}, nil, []}
-  defp sourced(command, []), do: {command, nil, []}
+  # `source [-p PATH] [--] file`, as bash 5.3 takes it.
+  defp sourced(command, args) do
+    case args do
+      [%{literal?: true, text: "-p"}, _path | rest] -> sourced(command, rest)
+      [%{literal?: true, text: "--"} | rest] -> sourced_file(command, rest)
+      args -> sourced_file(command, args)
+    end
+  end
+
+  defp sourced_file(command, [file | _]),
+    do: {%{command | files: command.files ++ [file]}, nil, []}
+
+  defp sourced_file(command, []), do: {command, nil, []}
 
   defp eval(command, []), do: {command, nil, []}
 
@@ -1437,9 +1458,18 @@ defmodule MWTClient.Sandbox.ScriptRuns do
 
   # A shell's options, as bash takes them: `-c` anywhere in a bundle
   # makes the first operand code; `-s`, or no operand, reads stdin; `-o`
-  # and `-O` take a word; `--rcfile` and `--init-file` a file.
+  # and `-O` take a word; `--rcfile` and `--init-file` a file, which runs
+  # before what the shell is given, as the file `BASH_ENV` or `ENV` names
+  # when the command sets it (`BASH_ENV=x bash -c …`).
   defp shell(command, name, args) do
-    case shell_args(args, :file) do
+    {how, startup} = shell_args(args, :file, [])
+
+    sets =
+      for {variable, file} <- command.assigns, variable in ["BASH_ENV", "ENV"], do: file
+
+    command = %{command | files: command.files ++ sets ++ startup}
+
+    case how do
       {:code, code} -> {%{command | code: [{:shell, name <> " -c", code}]}, nil, []}
       {:file, file} -> {%{command | files: command.files ++ [file]}, nil, []}
       :stdin -> {%{command | stdin_code: name}, nil, []}
@@ -1451,45 +1481,55 @@ defmodule MWTClient.Sandbox.ScriptRuns do
   @shell_flags ~w(--norc --noprofile --login --posix --restricted --verbose --noediting --debugger
     --dump-strings --dump-po-strings --help --version --pretty-print --wordexp)
 
-  defp shell_args([], :code), do: :none
-  defp shell_args([], _mode), do: :stdin
+  defp shell_args([], :code, startup), do: {:none, startup}
+  defp shell_args([], _mode, startup), do: {:stdin, startup}
 
-  defp shell_args([word | rest], mode) do
+  defp shell_args([word | rest], mode, startup) do
     lead = lead(word)
 
     cond do
       word.literal? and word.text in ["--", "-"] ->
-        shell_operand(rest, mode)
+        {shell_operand(rest, mode), startup}
 
-      word.literal? and word.text in ["--rcfile", "--init-file", "--emulate"] ->
-        shell_args(Enum.drop(rest, 1), mode)
+      word.literal? and word.text in ["--rcfile", "--init-file"] ->
+        shell_args(Enum.drop(rest, 1), mode, startup ++ Enum.take(rest, 1))
+
+      word.literal? and word.text == "--emulate" ->
+        shell_args(Enum.drop(rest, 1), mode, startup)
 
       word.literal? and word.text in @shell_flags ->
-        shell_args(rest, mode)
+        shell_args(rest, mode, startup)
 
       String.starts_with?(lead, "--") ->
-        {:unread, "with an option of #{word.text} MWT doesn't know"}
+        {{:unread, "with an option of #{word.text} MWT doesn't know"}, startup}
 
       lead =~ ~r/\A[-+][A-Za-z]/ and not word.literal? ->
-        {:unread, "with options built from a variable"}
+        {{:unread, "with options built from a variable"}, startup}
 
       word.literal? and word.text =~ ~r/\A[-+][A-Za-z]+\z/ ->
-        shell_bundle(String.slice(word.text, 1..-1//1), rest, mode)
+        shell_bundle(String.slice(word.text, 1..-1//1), rest, mode, startup)
 
       true ->
-        shell_operand([word | rest], mode)
+        {shell_operand([word | rest], mode), startup}
     end
   end
 
-  defp shell_bundle("", rest, mode), do: shell_args(rest, mode)
-  defp shell_bundle("c" <> more, rest, _mode), do: shell_bundle(more, rest, :code)
-  defp shell_bundle("s" <> more, rest, :code), do: shell_bundle(more, rest, :code)
-  defp shell_bundle("s" <> more, rest, _mode), do: shell_bundle(more, rest, :stdin)
+  defp shell_bundle("", rest, mode, startup), do: shell_args(rest, mode, startup)
 
-  defp shell_bundle(<<letter, more::binary>>, rest, mode) when letter in [?o, ?O],
-    do: shell_bundle(more, Enum.drop(rest, 1), mode)
+  defp shell_bundle("c" <> more, rest, _mode, startup),
+    do: shell_bundle(more, rest, :code, startup)
 
-  defp shell_bundle(<<_flag, more::binary>>, rest, mode), do: shell_bundle(more, rest, mode)
+  defp shell_bundle("s" <> more, rest, :code, startup),
+    do: shell_bundle(more, rest, :code, startup)
+
+  defp shell_bundle("s" <> more, rest, _mode, startup),
+    do: shell_bundle(more, rest, :stdin, startup)
+
+  defp shell_bundle(<<letter, more::binary>>, rest, mode, startup) when letter in [?o, ?O],
+    do: shell_bundle(more, Enum.drop(rest, 1), mode, startup)
+
+  defp shell_bundle(<<_flag, more::binary>>, rest, mode, startup),
+    do: shell_bundle(more, rest, mode, startup)
 
   defp shell_operand([], :code), do: :none
   defp shell_operand([], _mode), do: :stdin

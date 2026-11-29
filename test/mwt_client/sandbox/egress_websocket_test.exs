@@ -79,9 +79,9 @@ defmodule MWTClient.Sandbox.EgressWebSocketTest do
         seen = seen <> data
 
         case seen do
-          <<_::4, 1::4, 1::1, length::7, _key::binary-size(4), payload::binary-size(length),
+          <<_::4, 1::4, 1::1, length::7, key::binary-size(4), payload::binary-size(length),
             rest::binary>> ->
-            :ssl.send(socket, <<0x81, byte_size("echo: " <> payload)>> <> "echo: " <> payload)
+            answer(socket, unmasked(payload, key))
             relay(socket, test, rest)
 
           _more ->
@@ -93,7 +93,24 @@ defmodule MWTClient.Sandbox.EgressWebSocketTest do
     end
   end
 
-  defp upgraded(proxy, ca) do
+  # "split:TEXT" is answered with "echo: TEXT" in two fragments; any
+  # other text whole.
+  defp answer(socket, "split:" <> text) do
+    echo = "echo: " <> text
+    half = div(byte_size(echo), 2)
+    <<one::binary-size(half), two::binary>> = echo
+    :ssl.send(socket, <<0x01, byte_size(one)>> <> one <> <<0x80, byte_size(two)>> <> two)
+  end
+
+  defp answer(socket, text),
+    do: :ssl.send(socket, <<0x81, byte_size("echo: " <> text)>> <> "echo: " <> text)
+
+  defp unmasked(payload, key) do
+    stream = :binary.copy(key, div(byte_size(payload), 4) + 1)
+    :crypto.exor(payload, binary_part(stream, 0, byte_size(payload)))
+  end
+
+  defp upgraded(proxy, ca, headers \\ "") do
     {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", proxy, [:binary, active: false])
     :ok = :gen_tcp.send(socket, "CONNECT #{@public} HTTP/1.1\r\n\r\n")
     {:ok, "HTTP/1.1 200" <> _} = :gen_tcp.recv(socket, 0, 5_000)
@@ -116,7 +133,8 @@ defmodule MWTClient.Sandbox.EgressWebSocketTest do
         tls,
         "GET /socket HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" <>
           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n" <>
-          "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n"
+          "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n" <>
+          headers <> "\r\n"
       )
 
     {:ok, "HTTP/1.1 101" <> _} = :ssl.recv(tls, 0, 5_000)
@@ -241,6 +259,73 @@ defmodule MWTClient.Sandbox.EgressWebSocketTest do
     assert %{rule: :real_value} = Sandbox.firewall(username).firewall.isolated
   end
 
+  @tag :capture_log
+  test "a host's message holding a value split across its fragments is cut, and isolates", %{
+    username: username,
+    ca: ca,
+    proxy: proxy
+  } do
+    held = "echo: stand-in-secret-0123"
+
+    {:ok, _grant} =
+      Sandbox.create_grant(username, %{
+        "kind" => "token",
+        "name" => "Stripe",
+        "purpose" => "Refunds",
+        "hosts" => "api.stripe.com",
+        "env" => "STRIPE_KEY",
+        "value" => held
+      })
+
+    tls = upgraded(proxy, ca)
+    :ok = :ssl.send(tls, frame(1, 1, "split:hello"))
+    assert {:ok, <<0x01, _::binary>> = got} = :ssl.recv(tls, 0, 5_000)
+    assert drained(tls, got) == <<0x01, 5, "echo:", 0x80, 6, " hello">>
+
+    # A frame header between its halves on the wire: only a look at the
+    # message's text sees the whole.
+    :ok = :ssl.send(tls, frame(1, 1, "split:stand-in-secret-0123"))
+    refute drained(tls, "") =~ "secret-0123"
+    assert %{rule: :real_value} = Sandbox.firewall(username).firewall.isolated
+  end
+
+  # A value put in the handshake changes nothing of how its messages are
+  # read: the extensions offer still goes, and the VM's frames still go up
+  # as their text.
+  test "a WebSocket whose handshake carries a value has its frames read all the same", %{
+    username: username,
+    ca: ca,
+    proxy: proxy
+  } do
+    {:ok, grant} =
+      Sandbox.create_grant(username, %{
+        "kind" => "token",
+        "name" => "Socket",
+        "purpose" => "The socket API",
+        "hosts" => "example.com",
+        "env" => "SOCKET_TOKEN",
+        "value" => "sock_real_value_0123456789"
+      })
+
+    {:ok, grant} = Sandbox.turn_on(username, grant.id, 60, :all)
+    tls = upgraded(proxy, ca, "Authorization: Bearer #{grant.placeholder}\r\n")
+    assert_receive {:host_head, head}
+    assert head =~ "Bearer sock_real_value_0123456789"
+    refute head =~ ~r/sec-websocket-extensions/i
+
+    :ok = :ssl.send(tls, frame(1, 1, "hello"))
+    assert {:ok, <<0x81, 11, "echo: hello">>} = :ssl.recv(tls, 0, 5_000)
+    assert host_bytes() == <<0x81, 0x85, 0, 0, 0, 0, "hello">>
+  end
+
+  # What came until the connection closed or went quiet.
+  defp drained(tls, acc) do
+    case :ssl.recv(tls, 0, 500) do
+      {:ok, data} -> drained(tls, acc <> data)
+      {:error, _closed_or_quiet} -> acc
+    end
+  end
+
   describe "the reader" do
     test "unmasks the VM's frames whatever the offset a piece starts at, and writes zeros" do
       payload = String.duplicate("abcdefghij", 30)
@@ -268,7 +353,10 @@ defmodule MWTClient.Sandbox.EgressWebSocketTest do
       assert {:broken, [], _rest, _reader} =
                WebSocket.feed(WebSocket.new(:vm, 64), <<0x81, 2, "hi">>)
 
-      {:ok, [], reader} = WebSocket.feed(WebSocket.new(:host, 4), <<0x81, 6, "abcdef">>)
+      # The host's frames: as they came, header and text apart.
+      assert {:ok, [frame: <<0x81, 6>>, payload: "abcdef"], reader} =
+               WebSocket.feed(WebSocket.new(:host, 4), <<0x81, 6, "abcdef">>)
+
       assert %{data: "abcd", bytes: 7, cut?: true} = WebSocket.log(reader)
     end
   end
