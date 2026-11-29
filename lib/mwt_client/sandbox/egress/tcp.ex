@@ -691,7 +691,10 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
   defp unread(core, reach, why, from_client, from_server, link) do
     %{ip: ip, port: port, name: sni} = core.target
 
-    with :ok <- asked(core.username, reach, ip, port, sni, why) do
+    core = unread_meter(core, sni, ip)
+
+    with :ok <- check_unread_meter(core, port),
+         :ok <- asked(core.username, reach, ip, port, sni, why) do
       core = %{core | ctx: %{core.ctx | why: {:passed, why}}}
 
       case link do
@@ -1326,6 +1329,7 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
       core
       | meter: %{
           destination: watch.destination,
+          address: nil,
           every: watch.report_every,
           next: watch.report_every,
           sent: {0, 0}
@@ -1334,6 +1338,21 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
         values: Map.get(watch, :values)
     }
   end
+
+  # A pass-through TLS name has no upstream certificate check. Include
+  # its address as well unless the route already exempted a trusted name.
+  defp unread_meter(%{meter: %{every: every}} = core, sni, ip)
+       when is_integer(every) and is_binary(sni) do
+    address = ip |> Destinations.unmap() |> :inet.ntoa() |> to_string()
+    put_in(core.meter.address, address)
+  end
+
+  defp unread_meter(core, _sni, _ip), do: core
+
+  defp check_unread_meter(%{meter: %{address: address}} = core, port) when is_binary(address),
+    do: Gate.upload(core.username, address, port, 0, 0)
+
+  defp check_unread_meter(_core, _port), do: :ok
 
   defp scanned(%{scanner: nil} = core, _data), do: {:ok, core}
 
@@ -1383,7 +1402,7 @@ defmodule MWTClient.Sandbox.Egress.Tcp do
     if core.up > sent_up or core.down > sent_down do
       case Gate.upload(
              core.username,
-             meter.destination,
+             Enum.uniq(Enum.reject([meter.destination, meter.address], &is_nil/1)),
              core.ctx.port,
              core.up - sent_up,
              core.down - sent_down

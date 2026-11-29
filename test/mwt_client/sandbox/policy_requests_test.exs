@@ -160,6 +160,28 @@ defmodule MWTClient.Sandbox.PolicyRequestsTest do
 
     defp decide(grants, use), do: grants |> snapshot() |> Policy.decide(use, @now)
 
+    test "DNS and body scanning share token aliases, login aliases, and fixed-call placeholders" do
+      token =
+        github(%{
+          aliases: ["token-alias"],
+          presents: %{login: %{refresh: "refresh"}},
+          login_aliases: ["refresh-alias"]
+        })
+
+      fixed = %{fixed_call() | credential: "fixed"}
+      grants = [token, fixed]
+
+      assert {"GitHub", "token-alias"} in Policy.placeholders(grants)
+      assert {"GitHub", "refresh"} in Policy.placeholders(grants)
+      assert {"GitHub", "refresh-alias"} in Policy.placeholders(grants)
+      assert {fixed.name, fixed.placeholder} in Policy.placeholders(grants)
+
+      elsewhere = Policy.placeholders_elsewhere(grants, "api.github.com")
+      assert {{:placeholder, "GitHub"}, ["refresh", "refresh-alias"]} in elsewhere
+      assert {{:placeholder, fixed.name}, [fixed.placeholder]} in elsewhere
+      refute Enum.any?(elsewhere, fn {_label, values} -> "token-alias" in values end)
+    end
+
     test "percent-encoded, in the path, the query or a form body, it is the placeholder itself" do
       all = URI.encode(@placeholder, fn _ -> false end)
       underscores = String.replace(@placeholder, "_", "%5F")
@@ -207,7 +229,7 @@ defmodule MWTClient.Sandbox.PolicyRequestsTest do
                )
 
       # Over plain HTTP, refused as any placeholder is.
-      assert {:refuse, {:plain_http, %{id: "pr-view"}}} =
+      assert {:refuse, {:wrong_host, %{id: "pr-view"}}} =
                decide(
                  [fixed_call(), on_internet()],
                  {:request,

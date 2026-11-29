@@ -122,7 +122,9 @@ defmodule MWTClient.Sandbox.Gate do
       version = (Map.get(state, :gate_version) || 0) + 1
       forms = Values.value_forms(state)
       made = state |> Map.get(:made, %{}) |> Map.values() |> Enum.map(&Made.unvalued/1)
-      placeholders = placeholders(state.grants) ++ for(m <- made, do: {m.name, m.placeholder})
+
+      placeholders =
+        Policy.placeholders(state.grants) ++ for(m <- made, do: {m.name, m.placeholder})
 
       view = %{
         version: version,
@@ -517,6 +519,9 @@ defmodule MWTClient.Sandbox.Gate do
         _verdict = Watch.observe(username, {:value, grant, nil, :lookup})
         :refuse
 
+      blocked_lookup_leak?(username, view, lower) ->
+        :refuse
+
       # A name a network grant covers is answered only while one that
       # covers it is on; by its resolver, when it names one, and what it
       # answers is kept. One only grants that are off cover isn't sent to
@@ -528,7 +533,7 @@ defmodule MWTClient.Sandbox.Gate do
             {:refuse, {:grant_off, hd(covering)}}
 
           live ->
-            case Watch.observe(username, {:lookup, name, view.placeholders}) do
+            case Watch.observe(username, {:lookup, name, []}) do
               :pass -> {:covered, live}
               _refused -> :refuse
             end
@@ -554,7 +559,7 @@ defmodule MWTClient.Sandbox.Gate do
         {:refuse, :internet_off}
 
       true ->
-        case Watch.observe(username, {:lookup, name, view.placeholders}) do
+        case Watch.observe(username, {:lookup, name, []}) do
           :pass -> :ok
           _refused -> :refuse
         end
@@ -608,18 +613,24 @@ defmodule MWTClient.Sandbox.Gate do
 
       class =
         case decision do
-          {:allow, %Grant{internet: true}, _allowance, _about} -> :public
-          {:ask, %Grant{internet: true}, _about} -> :public
-          {:refuse, :internet_off} -> :public
-          {:refuse, _reason} -> :refused
-          _granted -> :granted
+          {:allow, grant, _allowance, _about} -> connection_class(grant)
+          {:ask, grant, _about} -> connection_class(grant)
+          {:refuse, reason} when reason in [:private, :reserved] -> :refused
+          {:refuse, _reason} -> nil
         end
 
-      case Watch.observe(username, {:connect, "#{:inet.ntoa(ip)}", port, class}) do
-        :pass -> connect(username, decision, ip, port)
-        _refused -> {:deny, "Refused by MWT's firewall"}
+      address = ip |> Destinations.unmap() |> :inet.ntoa() |> to_string()
+
+      if class && Watch.observe(username, {:connect, address, port, class}) != :pass do
+        {:deny, "Refused by MWT's firewall"}
+      else
+        connect(username, decision, ip, port)
       end
     end
+  end
+
+  defp connection_class(grant) do
+    if Network.id_of(grant) == "internet", do: :public, else: :granted
   end
 
   @doc "Resolves a fixed call using the selected network's resolver."
@@ -865,7 +876,7 @@ defmodule MWTClient.Sandbox.Gate do
   """
   def route(username, ip, port, sni, under \\ nil, fixed \\ nil) do
     view = view(username)
-    destination = sni || "#{:inet.ntoa(ip)}"
+    destination = sni || to_string(:inet.ntoa(Destinations.unmap(ip)))
 
     cond do
       isolated?(username, view) ->
@@ -997,9 +1008,13 @@ defmodule MWTClient.Sandbox.Gate do
     end
   end
 
-  @doc "A tunnel's or a read connection's bytes since its last report: `:ok` to go on, `:cut` to close it. It waits for the answer, never cut for a slow one."
-  def upload(username, destination, port, up, down) do
-    case Watch.observe(username, {:upload, destination, port, up, down}, :infinity) do
+  @doc """
+  A connection's bytes since its last report, counted for its destination
+  or for both its name and address. Returns `:ok` to go on or `:cut` to
+  close it, and waits for the watch's answer.
+  """
+  def upload(username, destinations, port, up, down) do
+    case Watch.observe(username, {:upload, destinations, port, up, down}, :infinity) do
       :pass -> :ok
       _refused -> :cut
     end
@@ -1127,17 +1142,7 @@ defmodule MWTClient.Sandbox.Gate do
     # a shared address (an ingress) serves other names by their Host.
     names = Map.get(answered_for(username, request.ip), Destinations.unmap(request.ip), [])
     message = request |> Http1.message() |> Map.put(:names, names)
-    view = view(username)
-
-    case name_mismatch(username, view, request.under, request.ip, request.port, request.name) do
-      nil ->
-        authorize(username, message)
-
-      grant ->
-        {event, nil, answer} = Values.refusal({:name_not_granted, grant}, message)
-        log(username, event)
-        answer
-    end
+    authorize_request(username, message, request.ip)
   end
 
   def authorize(username, %Request{driver: Http1} = request),
@@ -1184,7 +1189,9 @@ defmodule MWTClient.Sandbox.Gate do
     end
   end
 
-  def authorize(username, request) do
+  def authorize(username, request), do: authorize_request(username, request, nil)
+
+  defp authorize_request(username, request, plain_ip) do
     view = view(username)
 
     cond do
@@ -1202,6 +1209,30 @@ defmodule MWTClient.Sandbox.Gate do
 
         _verdict = Watch.observe(username, {:value, grant, request.host, :request})
         Values.value_blocked()
+
+      plain_ip ->
+        authorize_plain(username, view, request, plain_ip)
+
+      true ->
+        decided(username, view, request)
+    end
+  end
+
+  defp authorize_plain(username, view, request, ip) do
+    %{host: host, port: port, under: under} = request
+    verdict = if host, do: observe(username, {:host, host, port}), else: :pass
+
+    cond do
+      verdict == :block ->
+        Values.deny(403, "mwt_firewall", "Refused by MWT's firewall.", nil)
+
+      verdict != :pass ->
+        Values.isolated()
+
+      grant = name_mismatch(username, view, under, ip, port, host) ->
+        {event, nil, answer} = Values.refusal({:name_not_granted, grant}, request)
+        log(username, event)
+        answer
 
       true ->
         decided(username, view, request)
@@ -1436,10 +1467,11 @@ defmodule MWTClient.Sandbox.Gate do
     end)
   end
 
-  defp placeholders(grants) do
-    for %Grant{kind: :token, placeholder: placeholder} = grant <- grants,
-        is_binary(placeholder),
-        do: {grant.name, placeholder}
+  defp blocked_lookup_leak?(username, view, lower) do
+    case Firewall.lookup_owners(lower, view.placeholders) do
+      [] -> false
+      owners -> observe(username, {:lookup_leak, lower, owners}) != :pass
+    end
   end
 
   defp observe(username, observation), do: Watch.observe(username, observation)

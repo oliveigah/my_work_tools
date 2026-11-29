@@ -112,7 +112,7 @@ defmodule MWTClientWeb.SandboxFirewallLiveTest do
     view |> element("#firewall-isolated") |> render_click()
     assert has_element?(view, "#firewall-release-dialog")
     assert has_element?(view, "#firewall-release-summary", "paste.example.net")
-    assert has_element?(view, "#firewall-release-trust", "paste.example.net")
+    refute has_element?(view, "#firewall-release-trust")
     assert Sandbox.firewall(username).firewall.isolated
 
     # Kept isolated.
@@ -121,13 +121,13 @@ defmodule MWTClientWeb.SandboxFirewallLiveTest do
     assert has_element?(view, "#firewall-isolated[aria-checked=true]")
     assert Sandbox.firewall(username).firewall.isolated
 
-    # Released, trusting the destination.
+    # Release the credential incident.
     view |> element("#firewall-isolated") |> render_click()
-    view |> form("#firewall-release-form", release: %{trust: "true"}) |> render_submit()
+    view |> element("#firewall-release-form") |> render_submit()
     refute has_element?(view, "#firewall-release-dialog")
     assert has_element?(view, "#firewall-isolated[aria-checked=false]")
     refute has_element?(view, "#sandbox-nav-isolated")
-    assert "paste.example.net" in Sandbox.firewall(username).firewall.trusted
+    refute "paste.example.net" in Sandbox.firewall(username).firewall.trusted
     assert has_element?(view, "#firewall-incidents", "1 past isolation")
     assert %{state: :on} = Enum.find(Sandbox.snapshot(username).grants, &(&1.name == "GitHub"))
   end

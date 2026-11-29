@@ -167,6 +167,41 @@ defmodule MWTClient.Sandbox.GateTest do
       assert {:deny, _} = Gate.destination(username, @public, 22)
     end
 
+    test "refusals while Internet is off do not count as private scanning", %{username: username} do
+      {:ok, _} = Sandbox.turn_off(username, "internet")
+
+      for port <- 440..444 do
+        assert {:deny, "Internet would open it, and is off" <> _} =
+                 Gate.destination(username, @public, port)
+      end
+
+      {:ok, _} = Sandbox.turn_on(username, "internet", :until_off, :all)
+      assert {:ok, "internet"} = Gate.destination(username, @public, 443)
+    end
+
+    test "a mapped IPv4 address is screened as its IPv4 resolver address", %{username: username} do
+      assert {:deny, "Refused by MWT's firewall"} =
+               Gate.destination(username, {0, 0, 0, 0, 0, 0xFFFF, 0x0101, 0x0101}, 443)
+    end
+
+    test "a grant over part of the Internet still screens public connections", %{
+      username: username
+    } do
+      {:ok, _} = Sandbox.turn_off(username, "internet")
+
+      {:ok, grant} =
+        Sandbox.create_grant(username, %{
+          "kind" => "network",
+          "network" => "internet",
+          "name" => "Public DNS",
+          "purpose" => "Reach a public resolver",
+          "destinations" => "140.82.112.3:853"
+        })
+
+      {:ok, _} = Sandbox.turn_on(username, grant.id, :until_off, :all)
+      assert {:deny, "Refused by MWT's firewall"} = Gate.destination(username, @public, 853)
+    end
+
     test "a host the Internet's grant leaves out is never looked up, unless a grant over it is on",
          %{username: username} do
       {:ok, _} = Sandbox.set_except(username, "internet", "myhost.xpto.com")
@@ -228,6 +263,15 @@ defmodule MWTClient.Sandbox.GateTest do
 
       {:ok, _} = Sandbox.turn_on(username, "git-server", :until_off, :all)
       assert {:covered, %{id: "git-server"}} = Gate.lookup(username, "git.corp.internal")
+    end
+
+    test "a placeholder in DNS is screened before the Internet-off refusal", %{username: username} do
+      grant = github(username)
+      {:ok, _} = Sandbox.turn_off(username, "internet")
+      name = String.slice(grant.placeholder, -40, 40) <> ".example.com"
+
+      assert :refuse = Gate.lookup(username, name)
+      assert %{rule: :credential_leak} = Sandbox.firewall(username).firewall.isolated
     end
 
     test "off, a token grant's host isn't reached, its grant on or not", %{

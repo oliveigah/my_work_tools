@@ -245,7 +245,7 @@ defmodule MWTClient.Sandbox.PolicyHostRulesTest do
   end
 
   describe "a placeholder over plain HTTP" do
-    test "is refused wherever it is in the request, the host listed or not" do
+    test "is refused as a leak at an unlisted host and as plain HTTP at a listed host" do
       grant = %Grant{
         id: "github",
         name: "GitHub",
@@ -259,14 +259,20 @@ defmodule MWTClient.Sandbox.PolicyHostRulesTest do
       for request <- [
             request("api.example.com", nil)
             |> Map.put(:headers, [{"authorization", "Bearer " <> @placeholder}]),
-            Map.put(request("api.example.com", nil), :body, "token=" <> @placeholder),
-            Map.put(request("evil.test", nil), :path, "/?t=" <> @placeholder)
+            Map.put(request("api.example.com", nil), :body, "token=" <> @placeholder)
           ] do
         plain = Map.put(request, :plain?, true)
 
         assert {:refuse, {:plain_http, %Grant{id: "github"}}} =
                  Policy.decide(snapshot([grant]), {:request, plain}, @now)
       end
+
+      wrong_host =
+        request("elsewhere.test", nil)
+        |> Map.merge(%{plain?: true, path: "/?t=" <> @placeholder})
+
+      assert {:refuse, {:wrong_host, %Grant{id: "github"}}} =
+               Policy.decide(snapshot([grant]), {:request, wrong_host}, @now)
 
       # One with none goes as any request does.
       assert :pass =

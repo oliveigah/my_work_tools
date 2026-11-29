@@ -128,9 +128,11 @@ programs running as you, beyond what
 
 - **Leaking what the VM has.** Outbound traffic is open by default, so
   an agent can upload anything in a shared folder's copy or a project's
-  clone. The firewall isolates the VM on 4 MiB sent to one destination
-  in 10 minutes; less, spread over many destinations or through a
-  trusted one, still goes. So can data spelled into DNS names.
+  clone. By default the firewall isolates the VM when it sends 4 MiB to
+  one watched destination in about 10 minutes and receives less than a
+  quarter as much back. Smaller uploads spread across destinations or
+  sent to a trusted destination can still go, as can data spelled into
+  DNS names.
 - **Code you run from a handoff you landed.** The commits are the VM's,
   and building them runs what they hold. Your review is the check.
 - **A value MWT can't read:** in a connection it tunnels unread, or
@@ -385,6 +387,30 @@ first sign of trouble it isolates the VM: every resource locked, nothing
 leaves through MWT until you release it. Its rules are pure
 (`Sandbox.Firewall`); the server acts on them. It catches the obvious,
 not a patient leak.
+
+Public connections opened by a grant over part of the Internet are still
+watched. Private scanning counts only refused probes to ungranted
+private or reserved addresses. DNS checks for every kind of placeholder
+before grant refusals. Plain HTTP checks the request's Host and applies
+the credential's destination rules before refusing plain-text use.
+
+Upload accounting includes read and unread connections. Ordinary names
+share a domain window, while hosted-provider names count by full hostname.
+Unread TLS also counts by IP when its claimed name lacks the exemption
+for a trusted name resolved by MWT. Upload counts keep per-name minute
+buckets so a later trust entry can exempt that name's earlier bytes.
+Full windows report saturation after pruning expired entries, preserving
+the active counts.
+
+A release can add trust only for findings that respect destination trust.
+When DNS reports the parent domain, that trust covers the domain and its
+subdomains. Saved protected-path and credential-endpoint lists receive
+new defaults, while explicitly removed defaults stay removed until you
+restore them or reset the list. Credential endpoints can match one host
+label with a wildcard and match path segments without regard to case.
+The host-command rule checks the resolved working folder, agent-written
+script and supplied arguments, including arguments to saved commands.
+Repeat-ask screening also covers fixed request actions.
 
 ### Projects and handoffs
 

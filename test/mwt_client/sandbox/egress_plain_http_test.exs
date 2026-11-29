@@ -128,6 +128,11 @@ defmodule MWTClient.Sandbox.EgressPlainHttpTest do
     assert is_binary(id)
   end
 
+  test "the firewall screens the Host of plain HTTP on an IP connection", %{proxy: proxy} do
+    assert get(proxy, "/dns", [{"host", "dns.google"}]) =~ "403"
+    refute_received {:host_got, _}
+  end
+
   test "a placeholder never goes over plain HTTP, even to a host its grant lists", %{
     username: username,
     proxy: proxy

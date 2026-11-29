@@ -93,6 +93,9 @@ defmodule MWTClient.Sandbox.EgressEveryHostTest do
 
           {:error, :timeout} ->
             :ssl.send(socket, "* OK greeting\r\n")
+
+          {:error, :closed} ->
+            :ok
         end
 
         _ = :ssl.recv(socket, 0, 2_000)
@@ -175,6 +178,29 @@ defmodule MWTClient.Sandbox.EgressEveryHostTest do
              summary: "Not read: you set it as Not read (What MWT reads, Activity log)"
            } =
              event(username, &(&1.outcome == :tunnel))
+  end
+
+  @tag :capture_log
+  test "unread TLS reports bytes to the address as well as the hostname", %{
+    username: username,
+    host_ca: host_ca,
+    proxy: proxy
+  } do
+    address = "93.184.216.34"
+    assert :ok = Sandbox.Gate.upload(username, address, 443, 4 * 1024 * 1024 - 1, 0)
+    :ok = Sandbox.reading_set(username, {:put, "example.com", false})
+
+    {:ok, tls} = tls(proxy, [host_ca], ["http/1.1"])
+    :ok = :ssl.send(tls, "GET /readme HTTP/1.1\r\nHost: example.com\r\n\r\n")
+    assert MWTClient.SandboxProxy.read_answer(tls, :ssl) =~ "/readme"
+    :ssl.close(tls)
+
+    assert event(
+             username,
+             &String.starts_with?(&1.summary, "VM isolated by the firewall: Large upload")
+           )
+
+    assert %{rule: :large_upload, host: ^address} = Sandbox.firewall(username).firewall.isolated
   end
 
   test "a client offering only protocols no driver speaks is passed through, saying why", %{

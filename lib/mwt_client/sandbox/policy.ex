@@ -257,7 +257,7 @@ defmodule MWTClient.Sandbox.Policy do
   end
 
   def decide(%{grants: grants} = snapshot, {:request, request}, now) do
-    tokens = for %Grant{kind: :token, placeholder: p} = grant <- grants, is_binary(p), do: grant
+    {tokens, fixed} = placeholder_grants(grants)
     made = Map.get(snapshot, :made, [])
 
     # Every grant that knows a credential's placeholder: open use of it
@@ -268,9 +268,7 @@ defmodule MWTClient.Sandbox.Policy do
     # of a credential only fixed calls are over goes nowhere: carried
     # anywhere, it is moved where its credential doesn't go, refused and
     # the firewall told, as any other.
-    known =
-      tokens ++
-        for %Grant{kind: :request, placeholder: p} = grant <- grants, is_binary(p), do: grant
+    known = tokens ++ fixed
 
     # A placeholder is its credential's, shared by every grant over it
     # (`MWTClient.Sandbox.Credential`): carried, it makes the request a use
@@ -319,8 +317,7 @@ defmodule MWTClient.Sandbox.Policy do
 
     logins =
       for %Grant{} = grant <- tokens,
-          login <- [Grant.login_placeholder(grant) | grant.login_aliases || []],
-          is_binary(login),
+          login <- Grant.login_placeholders(grant),
           do: {grant, login}
 
     in_body? = fn login -> Enum.any?(bodies, &String.contains?(&1, login)) end
@@ -362,9 +359,6 @@ defmodule MWTClient.Sandbox.Policy do
            Enum.find(known, &Enum.any?(Grant.placeholders(&1), anywhere?)))
 
     cond do
-      plain ->
-        {:refuse, {:plain_http, plain}}
-
       elsewhere ->
         {:refuse, {:wrong_host, elsewhere}}
 
@@ -373,6 +367,9 @@ defmodule MWTClient.Sandbox.Policy do
 
       made_elsewhere ->
         {:refuse, {:made_elsewhere, made_elsewhere}}
+
+      plain ->
+        {:refuse, {:plain_http, plain}}
 
       stale ->
         {:refuse, {:made_stale, if(stale == :unknown, do: nil, else: stale)}}
@@ -955,22 +952,49 @@ defmodule MWTClient.Sandbox.Policy do
         &(&1.kind == :token and host_listed?(host, Adapter.hosts(&1)))
       )
 
+  @doc "Every placeholder a grant provides, with its name, for DNS and unread traffic."
+  @spec placeholders([Grant.t()]) :: [{String.t(), String.t()}]
+  def placeholders(grants) do
+    for {name, placeholders, _hosts} <- placeholder_groups(grants),
+        placeholder <- placeholders,
+        uniq: true,
+        do: {name, placeholder}
+  end
+
   @doc """
-  The placeholders that don't belong in what goes to `host`, by name: each
-  credential's (`MWTClient.Sandbox.Credential`), its earlier ones
-  included, when no grant over it lists the host. What the VM sends after
-  a request's head is looked through for them.
+  The placeholders that don't belong in what goes to `host`. A token
+  placeholder can go where any grant over its credential lists. Login
+  refreshes are answered by MWT and fixed calls are built by MWT, so their
+  placeholders aren't forwarded in a VM request's body.
   """
   @spec placeholders_elsewhere([Grant.t()], String.t() | nil) :: [
           {{:placeholder, String.t()}, [String.t()]}
         ]
   def placeholders_elsewhere(grants, host) do
-    for {_id, [first | _] = over} <-
-          grants
-          |> Enum.filter(&(&1.kind == :token and is_binary(&1.placeholder)))
-          |> Enum.group_by(&Grant.credential_id/1),
-        not Enum.any?(over, &host_listed?(host, Adapter.hosts(&1))),
-        do: {{:placeholder, first.name}, Grant.placeholders(first)}
+    for {name, placeholders, hosts} <- placeholder_groups(grants),
+        not host_listed?(host, hosts),
+        do: {{:placeholder, name}, placeholders}
+  end
+
+  defp placeholder_groups(grants) do
+    {tokens, fixed} = placeholder_grants(grants)
+    hosts = credential_hosts(tokens)
+
+    (tokens ++ fixed)
+    |> Enum.group_by(&Grant.credential_id/1)
+    |> Enum.flat_map(fn {id, [first | _] = over} ->
+      values = over |> Enum.flat_map(&Grant.placeholders/1) |> Enum.uniq()
+      logins = over |> Enum.flat_map(&Grant.login_placeholders/1) |> Enum.uniq()
+
+      groups = [{first.name, values, Map.get(hosts, id, [])}, {first.name, logins, []}]
+      Enum.reject(groups, fn {_name, placeholders, _hosts} -> placeholders == [] end)
+    end)
+  end
+
+  defp placeholder_grants(grants) do
+    tokens = for %Grant{kind: :token, placeholder: p} = grant <- grants, is_binary(p), do: grant
+    fixed = for %Grant{kind: :request, placeholder: p} = grant <- grants, is_binary(p), do: grant
+    {tokens, fixed}
   end
 
   @doc """

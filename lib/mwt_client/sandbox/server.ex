@@ -1368,7 +1368,8 @@ defmodule MWTClient.Sandbox.Server do
       %Grant{} = _request ->
         with {:ok, grant, checked} <- HostRuns.call_request(state, ask),
              {:pass, state} <- HostRuns.minting(state, grant, checked.call),
-             {:ok, approval} <- HostRuns.command_approval(state, checked, grant) do
+             {:ok, approval} <- HostRuns.command_approval(state, checked, grant),
+             {:pass, state} <- screen_ask(state, approval) do
           {state, held} = HostRuns.hold_command(state, approval)
           state = HostRuns.auto_approve(state, held)
           {:reply, {:ok, Enum.find(state.approvals, &(&1.id == held.id)) || held}, state}
@@ -1378,6 +1379,9 @@ defmodule MWTClient.Sandbox.Server do
 
           {:error, reason} ->
             {:reply, {:error, reason}, refused_values(state, reason, ask)}
+
+          {_refused, state} ->
+            {:reply, {:error, :firewall}, state}
         end
     end
   end
@@ -2801,17 +2805,20 @@ defmodule MWTClient.Sandbox.Server do
 
   defp pinned(_state, grant), do: grant
 
-  # An ask about to wait for you, shown to the firewall first: the text of a
-  # command the agent wrote, and whether you declined the same before.
+  # Screen the parts of a host run that can name a protected path:
+  # its working directory, agent-written script, and supplied arguments.
   defp screen_command(state, approval) do
-    with {:pass, state} <-
-           if(approval.script_from == :agent and is_binary(approval.script),
-             do: Firewall.observe(state, {:command, approval.script}),
-             else: {:pass, state}
-           ) do
-      Firewall.observe(state, {:ask, ask_key(approval), approval.title})
+    script = if approval.script_from == :agent, do: approval.script, else: nil
+    values = Enum.map(approval.values || [], fn {_name, value} -> value end)
+    text = [script | values] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+
+    with {:pass, state} <- Firewall.observe(state, {:command, text, approval.dir}) do
+      screen_ask(state, approval)
     end
   end
+
+  defp screen_ask(state, approval),
+    do: Firewall.observe(state, {:ask, ask_key(approval), approval.title})
 
   # What you declined, for the firewall to know it when asked again.
   defp declined(state, approval, decision)
@@ -2851,10 +2858,12 @@ defmodule MWTClient.Sandbox.Server do
 
   defp ask_key(%Approval{kind: :activation, grant_id: id}), do: {:grant, id}
 
+  defp ask_key(%Approval{kind: :command, grant_id: id, call: %{}}), do: {:call, id}
+
   # The script with its spacing collapsed, so re-asking the same command
   # padded with whitespace still counts as asking again.
-  defp ask_key(%Approval{kind: :command, grant_id: id, script: script, call: call}),
-    do: {:command, id, squish(script || call || "")}
+  defp ask_key(%Approval{kind: :command, grant_id: id, script: script}),
+    do: {:command, id, squish(script || "")}
 
   defp squish(text), do: text |> String.replace(~r/\s+/, " ") |> String.trim()
 

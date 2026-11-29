@@ -32,12 +32,12 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
        "One name or address a line: example.com covers it and every name under it."},
     protected:
       {"Protected", "Protected paths",
-       "A command the agent writes, to run on your machine, that names one of these sets off Command touching secrets. Your own saved commands are never checked.",
-       "One path or part of one a line, matched anywhere in the command's text, in any case."},
+       "A host command sets off Command touching secrets when its working folder, agent-written script or supplied argument names a protected path.",
+       "One path or part of one a line. Matching ignores case and checks relative paths from the working folder."},
     mints:
       {"Endpoints", "Credential endpoints",
        "Hosts and paths whose answers are credentials: token exchanges, key creation, a registry's token. A request that would carry a grant's real value to one sets off Minting a credential.",
-       "One host, or host/path, a line: example.com covers it and every name under it; * stands for one segment of the path, which may go on after the entry's."}
+       "One host or host/path per line. A plain host covers its subdomains. Use * for one host label or path segment. The path may continue past the entry."}
   }
 
   @findings_shown 8
@@ -385,7 +385,11 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
               label={"Trust #{@trust} from now on"}
             />
             <p class="mt-1 pl-5.5 text-[11px] leading-4 text-faint">
-              The rules on destinations spare it. A placeholder sent there is still caught.
+              The rules on destinations spare it.
+              <%= if @incident.rule == :dns_tunnel do %>
+                This covers {@trust} and all its subdomains.
+              <% end %>
+              A placeholder sent there is still caught.
             </p>
           </div>
         </div>

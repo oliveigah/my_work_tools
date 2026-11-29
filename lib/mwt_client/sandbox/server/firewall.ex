@@ -120,8 +120,7 @@ defmodule MWTClient.Sandbox.Server.Firewall do
         {:reset_list, list} when is_atom(list) ->
           if list in Firewall.lists(),
             do:
-              {:ok, Map.put(firewall, list, Firewall.default_list(list)),
-               "Firewall: #{list} list back to MWT's"},
+              {:ok, Firewall.reset_list(firewall, list), "Firewall: #{list} list back to MWT's"},
             else: {:error, :bad_change}
 
         _other ->
@@ -296,7 +295,7 @@ defmodule MWTClient.Sandbox.Server.Firewall do
 
       %Firewall{isolated: incident} = firewall ->
         released = Firewall.release(firewall, State.now(), trust?)
-        entry = trust? && Firewall.trust_entry(incident)
+        entry = if released.trusted != firewall.trusted, do: Firewall.trust_entry(incident)
         trusted = if entry, do: ", #{entry} trusted from now on", else: ""
 
         # What it was counted on starts over before the mark goes: the

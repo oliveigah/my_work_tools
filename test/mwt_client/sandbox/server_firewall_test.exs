@@ -367,6 +367,64 @@ defmodule MWTClient.Sandbox.ServerFirewallTest do
     assert Sandbox.snapshot(username).waiting == []
   end
 
+  test "the working directory and arguments of a saved command are screened", %{
+    username: username
+  } do
+    :ok = Sandbox.firewall_set(username, {:action, :secret_paths, :block})
+    base = Path.join(System.tmp_dir!(), "firewall-command-#{System.unique_integer([:positive])}")
+    dir = Path.join(base, ".aws")
+    File.mkdir_p!(dir)
+    on_exit(fn -> MWTClient.TestFolders.remove!(base) end)
+
+    for {name, folder, value} <- [
+          {"Protected folder", dir, "ordinary.txt"},
+          {"Protected argument", base, "/home/me/.config/age/keys.txt"}
+        ] do
+      {:ok, grant} =
+        Sandbox.create_grant(username, %{
+          "kind" => "command",
+          "name" => name,
+          "purpose" => "Read a file",
+          "script" => ~s(cat "$FILE"),
+          "dir" => folder,
+          "params" => "FILE: text: file to read"
+        })
+
+      {:ok, _} = Sandbox.turn_on(username, grant.id, 60, :ask)
+      ask = %{grant: grant.id, values: %{"FILE" => value}, reason: "inspect the file"}
+
+      assert {:error, :firewall} = Server.call(username, {:call, ask})
+    end
+
+    assert Sandbox.snapshot(username).waiting == []
+    refute isolated?(username)
+  end
+
+  test "asking twice more for a declined fixed call can be blocked", %{username: username} do
+    token = github(username)
+    :ok = Sandbox.firewall_set(username, {:action, :asks_after_decline, :block})
+
+    {:ok, grant} =
+      Sandbox.create_grant(username, %{
+        "kind" => "request",
+        "credential" => token.credential,
+        "name" => "Read user",
+        "purpose" => "Read the account",
+        "method" => "GET",
+        "url" => "https://api.github.com/user",
+        "headers" => "Authorization: Bearer {token}"
+      })
+
+    {:ok, _} = Sandbox.turn_on(username, grant.id, 60, :ask)
+    ask = %{grant: grant.id, values: %{}, reason: "Check the account"}
+
+    assert {:ok, approval} = Server.call(username, {:call, ask})
+    assert :ok = Sandbox.decide(username, approval.id, :decline)
+    assert {:ok, _} = Server.call(username, {:call, ask})
+    assert {:error, :firewall} = Server.call(username, {:call, ask})
+    refute isolated?(username)
+  end
+
   test "an ask holding a real value is refused, and isolates", %{username: username} do
     github(username)
 

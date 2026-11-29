@@ -781,6 +781,11 @@ defmodule MWTClient.Sandbox.Grant do
   def login_placeholder(%__MODULE__{presents: %{login: %{refresh: refresh}}}), do: refresh
   def login_placeholder(_grant), do: nil
 
+  @doc "The login's refresh placeholders, including earlier ones from credential merges."
+  @spec login_placeholders(t()) :: [String.t()]
+  def login_placeholders(%__MODULE__{} = grant),
+    do: Enum.filter([login_placeholder(grant) | grant.login_aliases || []], &is_binary/1)
+
   @doc """
   The headers a grant's ID token travels in: the one its login names, or
   the grant's own carriers.

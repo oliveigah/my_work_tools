@@ -1,9 +1,10 @@
 defmodule MWTClient.Sandbox.Inbound do
   @moduledoc """
   What MWT moves into the VM, looked through before it goes: the output of
-  a command run on this machine, a request action's answer, the results
-  of MWT's tools. `MWTClient.Sandbox.Shown` covers every way into MWT;
-  this covers the ways out to the VM.
+  a command run on this machine, a request action's answer, and files in
+  the workspace's `to-vm/`. MWT's tools use `scrub/2` on their results
+  to remove real values. `MWTClient.Sandbox.Shown` covers every way
+  into MWT.
 
   Pure. It looks for two things:
 

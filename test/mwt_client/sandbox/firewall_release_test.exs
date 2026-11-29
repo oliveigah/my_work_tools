@@ -87,18 +87,14 @@ defmodule MWTClient.Sandbox.FirewallReleaseTest do
     assert %{rule: :large_upload, host: "storage.googleapis.com"} = incident(username)
   end
 
-  test "a tunnel's destination is trusted by its name, and the list still saves", %{
+  test "releasing a tunnel's real-value finding leaves its destination untrusted", %{
     username: username
   } do
     :cut = Gate.found(username, {:value, "GitHub"}, "paste.example.net:80", :plaintext)
     assert %{rule: :real_value, host: "paste.example.net:80"} = incident(username)
 
     :ok = Sandbox.firewall_release(username, true)
-    assert "paste.example.net" in trusted(username)
-    refute "paste.example.net:80" in trusted(username)
-
-    # The list as the editor shows it saves as it is.
-    assert :ok =
-             Sandbox.firewall_set(username, {:list, :trusted, Enum.join(trusted(username), "\n")})
+    refute "paste.example.net" in trusted(username)
+    assert [%{released: :release}] = Sandbox.firewall(username).firewall.incidents
   end
 end

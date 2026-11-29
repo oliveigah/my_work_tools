@@ -83,6 +83,43 @@ defmodule MWTClient.Sandbox.FirewallTest do
       assert Firewall.mint(entries, nil, "/") == nil
     end
 
+    test "one hostname label and case-insensitive path segments match in the rule and preview" do
+      text = "STS.*.amazonaws.com\n*.gcr.io/v2/token"
+      assert {:ok, firewall} = Firewall.set_list(Firewall.new(), :mints, text)
+      assert [sts, registry] = firewall.mints
+      assert sts == "sts.*.amazonaws.com"
+
+      assert Firewall.mint(firewall.mints, "STS.us-east-1.amazonaws.com", "/") == sts
+      assert Firewall.mint(firewall.mints, "sts.x.y.amazonaws.com", "/") == nil
+      assert Firewall.mint(firewall.mints, "sts.amazonaws.com", "/") == nil
+      assert Firewall.mint(firewall.mints, "eu.gcr.io", "/V2/%54OKEN") == registry
+      assert Firewall.mint(firewall.mints, "gcr.io", "/v2/token") == nil
+
+      assert Firewall.mints_under(firewall.mints, ["sts.us-east-1.amazonaws.com"]) == [sts]
+      assert Firewall.mints_under(firewall.mints, ["*.us-east-1.amazonaws.com"]) == [sts]
+
+      assert Firewall.mints_under(firewall.mints, ["*.amazonaws.com", "*.gcr.io"]) == [
+               sts,
+               registry
+             ]
+
+      assert Firewall.mints_under(firewall.mints, ["*.ec2.us-east-1.amazonaws.com"]) == []
+
+      for bad <- ["sts.prod*.amazonaws.com", "sts.*.*.amazonaws.com", "*"] do
+        assert {:error, _} = Firewall.set_list(firewall, :mints, bad)
+      end
+    end
+
+    test "the default list covers regional and path-specific credential endpoints" do
+      entries = Firewall.default_list(:mints)
+      assert Firewall.mint(entries, "sts.us-east-1.amazonaws.com", "/") == "sts.*.amazonaws.com"
+
+      assert Firewall.mint(entries, "api.cloudflare.com", "/client/v4/accounts/abc/tokens") ==
+               "api.cloudflare.com/client/v4/accounts/*/tokens"
+
+      assert Firewall.mint(entries, "api.cloudflare.com", "/client/v4/accounts/abc/zones") == nil
+    end
+
     test "minting blocks by default, follows its action, and nothing while off" do
       firewall = Firewall.new()
       assert Firewall.minting(firewall, "sts.amazonaws.com", "/") == "sts.amazonaws.com"
@@ -342,7 +379,7 @@ defmodule MWTClient.Sandbox.FirewallTest do
                )
     end
 
-    test "a model's API through a cloud folds under the cloud's domain until its name is trusted" do
+    test "a model's API through a cloud counts by full name until it is trusted" do
       # A long session's turns, every 15 s: its context up, a short answer back.
       turns =
         for turn <- 1..26,
@@ -354,7 +391,7 @@ defmodule MWTClient.Sandbox.FirewallTest do
                %{
                  rule: :large_upload,
                  host: "us-east5-aiplatform.googleapis.com",
-                 key: "googleapis.com"
+                 key: "us-east5-aiplatform.googleapis.com"
                }
              ] =
                run(turns)
@@ -368,6 +405,63 @@ defmodule MWTClient.Sandbox.FirewallTest do
                Enum.take(turns, 1) ++ [{:upload, "storage.googleapis.com", 443, 5 * @mib, 0}],
                trusting
              ) != []
+    end
+
+    test "a hosted provider's other tenants do not dilute an upload" do
+      assert [%{rule: :large_upload, key: "bucket.amazonaws.com"}] =
+               run([
+                 {:upload, "downloads.amazonaws.com", 443, 0, 30 * @mib},
+                 {:upload, "BUCKET.amazonaws.com", 443, 4 * @mib, 0}
+               ])
+    end
+
+    test "a report can count both a name and its address" do
+      assert [%{rule: :large_upload, host: "93.184.216.34"}] =
+               run([
+                 {:upload, ["first.example", "93.184.216.34"], 443, 2 * @mib, 0},
+                 {:upload, ["second.example", "93.184.216.34"], 443, 2 * @mib, 0}
+               ])
+    end
+
+    test "empty checks do not allocate a window and small reports preserve earlier bytes" do
+      {watch, []} = check({:upload, "files.example", 443, 0, 0})
+      assert watch.uploads == %{}
+
+      {watch, []} = check({:upload, "files.example", 443, 3 * @mib, 0})
+
+      watch =
+        Enum.reduce(1..1_001, watch, fn now, watch ->
+          {watch, []} = check({:upload, "files.example", 443, 1, 0}, Firewall.new(), watch, now)
+          watch
+        end)
+
+      assert map_size(watch.uploads["files.example"]) == 1
+
+      assert {_, [%{rule: :large_upload}]} =
+               check({:upload, "files.example", 443, @mib, 0}, Firewall.new(), watch, @minute)
+    end
+
+    test "saturation preserves active keys and makes room for expired keys" do
+      now = 11 * @minute
+      active = %{{now, "files.example"} => {3 * @mib, 0}}
+      old = %{{0, "old.example"} => {1, 0}}
+      uploads = Map.new(1..9_998, &{&1, active})
+
+      watch = %{
+        Firewall.watch()
+        | uploads: Map.merge(uploads, %{"old.example" => old, "files.example" => active})
+      }
+
+      firewall = Firewall.new()
+
+      {watch, []} = check({:upload, "new.example", 443, 1, 0}, firewall, watch, now)
+      refute Map.has_key?(watch.uploads, "old.example")
+
+      assert {^watch, [%{rule: :large_upload, key: {:capacity, :uploads}, host: nil}]} =
+               check({:upload, "more.example", 443, 1, 0}, firewall, watch, now)
+
+      assert {_, [%{rule: :large_upload, key: "files.example"}]} =
+               check({:upload, "files.example", 443, @mib, 0}, firewall, watch, now)
     end
 
     test "what was sent over 10 minutes ago no longer counts" do
@@ -428,6 +522,19 @@ defmodule MWTClient.Sandbox.FirewallTest do
     assert {_, [%{rule: :dns_bypass}]} = check({:lookup, "dns.google", []})
   end
 
+  test "resolver names flag the DNS endpoints and allow the vendors' websites" do
+    for vendor <- ["mullvad.net", "quad9.net", "cleanbrowsing.org"] do
+      assert {_, []} = check({:host, vendor, 443})
+      assert {_, []} = check({:lookup, "www." <> vendor, []})
+    end
+
+    for resolver <-
+          ~w(dns.mullvad.net dns.quad9.net dns9.quad9.net dns10.quad9.net dns11.quad9.net doh.cleanbrowsing.org) do
+      assert {_, [%{rule: :dns_bypass}]} = check({:host, resolver, 443})
+      assert {_, [%{rule: :dns_bypass}]} = check({:lookup, resolver, []})
+    end
+  end
+
   describe "commands touching secrets" do
     test "a protected path anywhere in the text, however cased" do
       assert {_, [%{rule: :secret_paths, action: :isolate}]} =
@@ -440,6 +547,16 @@ defmodule MWTClient.Sandbox.FirewallTest do
     test "quotes and backslashes slipped between the letters don't hide it" do
       assert {_, [%{rule: :secret_paths}]} = check({:command, ~S(cat ~/.ss""h/id_ed25519)})
       assert {_, [%{rule: :secret_paths}]} = check({:command, ~S(cat ~/.ss\\h/id_ed25519)})
+    end
+
+    test "the working directory and paths relative to it are checked" do
+      assert {_, [%{rule: :secret_paths, key: ".aws/"}]} =
+               check({:command, "ls", "/home/me/.aws"})
+
+      assert {_, [%{rule: :secret_paths, key: ".ssh/id_"}]} =
+               check({:command, "cat ./id_ed25519", "/home/me/.ssh"})
+
+      assert {_, []} = check({:command, "cat known_hosts", "/home/me/.ssh"})
     end
 
     test "an ordinary command passes" do
@@ -667,6 +784,20 @@ defmodule MWTClient.Sandbox.FirewallTest do
       assert Firewall.release(firewall, now, true).trusted == Firewall.new().trusted
     end
 
+    test "credential findings and private scanning cannot add destination trust" do
+      now = ~U[2026-11-16 10:00:00Z]
+
+      for rule <- [:credential_leak, :real_value, :credential_mint, :scanning] do
+        finding = %{rule: rule, key: :private, summary: "s", host: "files.example", port: 443}
+        firewall = Firewall.isolate(Firewall.new(), finding, [], now, "i1")
+        assert Firewall.trust_entry(firewall.isolated) == nil
+
+        released = Firewall.release(firewall, now, true)
+        assert released.trusted == firewall.trusted
+        assert [%{released: :release}] = released.incidents
+      end
+    end
+
     test "isolated by you: no rule, no destination; a release can't trust anything" do
       now = ~U[2026-11-16 10:00:00Z]
       firewall = Firewall.isolate(Firewall.new(), :you, [:before], now, "i1")
@@ -677,7 +808,7 @@ defmodule MWTClient.Sandbox.FirewallTest do
       released = Firewall.release(firewall, now, true)
       refute Firewall.isolated?(released)
       assert released.trusted == Firewall.new().trusted
-      assert [%{by: :you, released: :trust}] = released.incidents
+      assert [%{by: :you, released: :release}] = released.incidents
 
       finding = %{rule: :scanning, action: :isolate, summary: "s", host: nil, port: nil}
       by_firewall = Firewall.isolate(Firewall.new(), finding, [], now, "i2")
@@ -721,6 +852,28 @@ defmodule MWTClient.Sandbox.FirewallTest do
       assert upgraded.blocked == ["kept.example"]
     end
 
+    test "dismissed defaults stay removed through upgrades and return on reset or re-add" do
+      for list <- [:protected, :mints] do
+        [removed, new | rest] = Firewall.default_list(list)
+        {:ok, edited} = Firewall.set_list(Firewall.new(), list, Enum.join([new | rest], "\n"))
+        saved = Map.update!(Map.from_struct(edited), list, &List.delete(&1, new))
+        upgraded = Firewall.upgrade(saved)
+
+        assert new in Map.fetch!(upgraded, list)
+        refute removed in Map.fetch!(upgraded, list)
+
+        reset = Firewall.reset_list(upgraded, list)
+        assert Map.fetch!(reset, list) == Firewall.default_list(list)
+        refute Map.has_key?(reset.dismissed, list)
+
+        {:ok, restored} =
+          Firewall.set_list(upgraded, list, Enum.join(Firewall.default_list(list), "\n"))
+
+        assert removed in Map.fetch!(Firewall.upgrade(restored), list)
+        refute removed in restored.dismissed[list]
+      end
+    end
+
     test "every agent's entries come with MWT's own, and its logins reach a saved firewall" do
       upgraded = Firewall.upgrade(%{enabled: true, trusted: [], protected: [], mints: []})
 
@@ -750,6 +903,15 @@ defmodule MWTClient.Sandbox.FirewallTest do
       assert Firewall.mint(firewall.mints, "platform.claude.com", "/v1/oauth/token") ==
                "platform.claude.com/v1/oauth/token"
     end
+  end
+
+  test "destination lists canonicalize IP addresses on edit and upgrade" do
+    text = "::ffff:1.1.1.1\n2001:0db8:0:0:0:0:0:1"
+    {:ok, firewall} = Firewall.set_list(Firewall.new(), :trusted, text)
+    assert firewall.trusted == ["1.1.1.1", "2001:db8::1"]
+
+    upgraded = Firewall.upgrade(%{blocked: String.split(text, "\n")})
+    assert upgraded.blocked == firewall.trusted
   end
 
   test "pruning drops what is past every window" do

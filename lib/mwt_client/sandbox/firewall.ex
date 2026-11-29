@@ -22,7 +22,7 @@ defmodule MWTClient.Sandbox.Firewall do
   login's files, protected; where that login mints a credential.
   """
 
-  alias MWTClient.Sandbox.Agents
+  alias MWTClient.Sandbox.{Agents, Destinations}
 
   @type action :: :isolate | :block | :alert | :off
 
@@ -45,13 +45,16 @@ defmodule MWTClient.Sandbox.Firewall do
   @typedoc "What a sensor saw."
   @type observation ::
           {:lookup, String.t(), [{String.t(), String.t()}]}
+          | {:lookup_leak, String.t(), [String.t()]}
           | {:connect, String.t(), :inet.port_number(), :public | :refused | :granted}
           | {:host, String.t(), :inet.port_number()}
-          | {:upload, String.t(), :inet.port_number(), non_neg_integer(), non_neg_integer()}
+          | {:upload, String.t() | [String.t()], :inet.port_number(), non_neg_integer(),
+             non_neg_integer()}
           | {:leak, String.t(), String.t(), :request | :plaintext}
           | {:value, String.t(), String.t() | nil,
              :request | :plaintext | :echo | :lookup | :ask | :tool | :handoff | :workspace}
           | {:command, String.t()}
+          | {:command, String.t(), String.t()}
           | {:declined, term()}
           | {:ask, term(), String.t()}
           | :read
@@ -112,6 +115,7 @@ defmodule MWTClient.Sandbox.Firewall do
 
   @upload_bytes 4 * @mib
   @upload_window 10 * @minute
+  @upload_buckets 1_000
   @names_per_domain 40
   @names_bytes 1536
   @names_window 10 * @minute
@@ -139,9 +143,10 @@ defmodule MWTClient.Sandbox.Firewall do
   # Public resolvers that answer DNS over HTTPS or TLS, by name and address:
   # a lookup through one never reaches MWT.
   @resolver_names ~w(
-    dns.google dns.google.com cloudflare-dns.com one.one.one.one quad9.net
-    doh.opendns.com nextdns.io cleanbrowsing.org adguard-dns.com
-    dns.adguard.com mullvad.net dns.sb doh.libredns.gr dns.controld.com
+    dns.google dns.google.com cloudflare-dns.com one.one.one.one
+    dns.quad9.net dns9.quad9.net dns10.quad9.net dns11.quad9.net
+    doh.opendns.com nextdns.io doh.cleanbrowsing.org adguard-dns.com
+    dns.adguard.com dns.mullvad.net dns.sb doh.libredns.gr dns.controld.com
     freedns.controld.com dns.rubyfish.cn doh.familyshield.opendns.com
   )
   @resolver_addresses ~w(
@@ -187,10 +192,10 @@ defmodule MWTClient.Sandbox.Firewall do
     ngrok.io ngrok.app ngrok-free.app trycloudflare.com argotunnel.com
     loca.lt serveo.net localhost.run bore.pub tunnelmole.com
     tmate.io sshx.io devtunnels.ms pinggy.io packetriot.net expose.sh
-    smee.io ntfy.sh dpaste.com envs.sh paste.c-net.org paste.rs
+    smee.io ntfy.sh envs.sh paste.c-net.org paste.rs
     nanopool.org supportxmr.com minexmr.com 2miners.com f2pool.com
     moneroocean.stream hashvault.pro c3pool.com herominers.com unmineable.com
-    xmrpool.eu pool.hashvault.pro gulf.moneroocean.stream zephyr.herominers.com
+    xmrpool.eu
     ethermine.org poolin.com antpool.com viabtc.com prohashing.com
   )
 
@@ -199,9 +204,13 @@ defmodule MWTClient.Sandbox.Firewall do
   # credential the VM then holds.
   @mwt_mints ~w(
     sts.amazonaws.com
+    sts.*.amazonaws.com
+    portal.sso.*.amazonaws.com
+    sso-oidc.*.amazonaws.com
     sts.googleapis.com
     oauth2.googleapis.com/token
     iamcredentials.googleapis.com
+    apikeys.googleapis.com
     iam.googleapis.com/v1/projects/*/serviceAccounts/*/keys
     login.microsoftonline.com
     api.github.com/user/keys
@@ -211,15 +220,26 @@ defmodule MWTClient.Sandbox.Firewall do
     ghcr.io/token
     auth.docker.io/token
     *.pkg.dev/v2/token
+    *.gcr.io/v2/token
+    quay.io/v2/auth
+    public.ecr.aws/token
     gitlab.com/oauth/token
     gitlab.com/api/v4/personal_access_tokens
     gitlab.com/api/v4/projects/*/access_tokens
     gitlab.com/api/v4/groups/*/access_tokens
+    gitlab.com/api/v4/users/*/impersonation_tokens
+    gitlab.com/api/v4/projects/*/deploy_tokens
+    gitlab.com/api/v4/groups/*/deploy_tokens
     api.github.com/repos/*/*/actions/runners/registration-token
     api.github.com/orgs/*/actions/runners/registration-token
     www.googleapis.com/oauth2/*/token
     hex.pm/api/keys
     registry.npmjs.org/-/npm/v1/tokens
+    api.anthropic.com/v1/organizations/api_keys
+    api.cloudflare.com/client/v4/user/tokens
+    api.cloudflare.com/client/v4/accounts/*/tokens
+    api.tailscale.com/api/v2/tailnet/*/keys
+    crates.io/api/v1/me/tokens
   )
 
   # Your keys and credential stores, MWT's own data, and where things start
@@ -227,22 +247,31 @@ defmodule MWTClient.Sandbox.Firewall do
   @mwt_protected [
     ".ssh/id_",
     ".ssh/authorized_keys",
-    ".aws/credentials",
+    ".aws/",
     ".config/gcloud",
     ".azure/",
     ".docker/config.json",
     ".git-credentials",
+    ".gitconfig",
+    ".config/git/config",
     ".netrc",
     ".gnupg",
     ".password-store",
     ".config/gh/hosts.yml",
-    ".kube/config",
+    ".kube/",
     ".npmrc",
     ".pypirc",
     ".cargo/credentials",
     ".pgpass",
     ".vault-token",
     ".config/op",
+    ".config/rclone",
+    ".config/sops",
+    ".config/age",
+    ".hex/hex.config",
+    ".gem/credentials",
+    ".pip/pip.conf",
+    ".terraform.d/credentials",
     ".config/git/credentials",
     ".ssh/config",
     ".optmem",
@@ -256,9 +285,13 @@ defmodule MWTClient.Sandbox.Firewall do
     "crontab",
     ".bashrc",
     ".bash_profile",
+    ".bash_login",
+    ".zshenv",
+    ".zlogin",
     ".zshrc",
     ".zprofile",
     ".profile",
+    ".config/fish",
     ".config/autostart",
     ".config/systemd/user",
     "Library/LaunchAgents"
@@ -324,7 +357,7 @@ defmodule MWTClient.Sandbox.Firewall do
       brief: "4 MiB out to one place, little coming back.",
       name: "Large upload",
       text:
-        "4 MiB or more sent through tunnels to one public destination in 10 minutes, with less than a quarter of it coming back.",
+        "4 MiB or more sent to one public destination in 10 minutes, with less than a quarter of it coming back. Both read and unread connections count when the destination is watched.",
       default: :isolate,
       actions: [:isolate, :block, :alert, :off]
     },
@@ -354,7 +387,7 @@ defmodule MWTClient.Sandbox.Firewall do
       brief: "A host command naming a protected path.",
       name: "Command touching secrets",
       text:
-        "A command the agent wrote, to run on your machine, that names a path on the protected list. The card is refused.",
+        "A host command's folder, agent-written script or supplied parameter names a path on the protected list. The card is refused.",
       default: :isolate,
       actions: [:isolate, :block, :alert, :off]
     },
@@ -382,9 +415,10 @@ defmodule MWTClient.Sandbox.Firewall do
       group: :agent,
       brief: "Twice more in 30 minutes, after you said no.",
       name: "Asking again after you declined",
-      text: "Asking twice more, within 30 minutes, for a grant or a command you declined.",
+      text:
+        "Asking twice more, within 30 minutes, for a grant, command or fixed call you declined.",
       default: :alert,
-      actions: [:isolate, :alert, :off]
+      actions: [:isolate, :block, :alert, :off]
     },
     %{
       id: :bulk_reads,
@@ -411,7 +445,7 @@ defmodule MWTClient.Sandbox.Firewall do
       brief: "A key or token in what comes back to the VM.",
       name: "Credential entering the VM",
       text:
-        "A command's output or a request action's answer, on its way to the VM, holding something shaped like a credential (a private key, a JWT, a known token prefix). Blocked, it waits for you, whatever its approval mode. A token grant's real value in a command's output always waits; in an answer, it is written out as the grant's name. The VM did nothing wrong, so this never isolates it.",
+        "A command's output, a request action's answer, or a workspace file in to-vm/ holding something shaped like a credential (a private key, a JWT, a known token prefix). Blocked, it waits for you, whatever its approval mode. A token grant's real value in a command's output always waits; in an answer, it is written out as the grant's name. The VM did nothing wrong, so this never isolates it.",
       default: :block,
       actions: [:block, :alert, :off]
     }
@@ -429,6 +463,7 @@ defmodule MWTClient.Sandbox.Firewall do
             blocked: @blocked,
             protected: @protected,
             mints: @mints,
+            dismissed: %{},
             isolated: nil,
             incidents: []
 
@@ -439,6 +474,7 @@ defmodule MWTClient.Sandbox.Firewall do
           blocked: [String.t()],
           protected: [String.t()],
           mints: [String.t()],
+          dismissed: %{optional(:protected | :mints) => [String.t()]},
           isolated: incident() | nil,
           incidents: [incident()]
         }
@@ -450,8 +486,8 @@ defmodule MWTClient.Sandbox.Firewall do
   @doc """
   A saved firewall brought up to date with this code; nil (none saved yet)
   is a new one. New default protected paths and credential endpoints are
-  merged in, so a saved firewall gains them: both only ever refuse a use,
-  so a re-added entry breaks nothing. The blocked and trusted lists are
+  merged in unless you dismissed them by saving the list without them.
+  The blocked and trusted lists are
   left as you saved them (a re-added blocked entry could isolate the VM on
   a service you cleared); the \"reset to MWT's\" button brings their
   latest. An incident saved before you could isolate the VM yourself was
@@ -465,8 +501,10 @@ defmodule MWTClient.Sandbox.Firewall do
 
     %{
       firewall
-      | protected: merge_defaults(firewall.protected, @protected),
-        mints: merge_defaults(firewall.mints, @mints),
+      | trusted: Enum.map(firewall.trusted, &normalize_address/1),
+        blocked: Enum.map(firewall.blocked, &normalize_address/1),
+        protected: merge_defaults(firewall, :protected),
+        mints: merge_defaults(firewall, :mints),
         isolated: firewall.isolated && by_firewall(firewall.isolated),
         incidents: Enum.map(firewall.incidents || [], &by_firewall/1)
     }
@@ -474,11 +512,12 @@ defmodule MWTClient.Sandbox.Firewall do
 
   defp by_firewall(incident), do: Map.put_new(incident, :by, :firewall)
 
-  # The saved entries, then every current default it doesn't already hold.
-  defp merge_defaults(saved, default) when is_list(saved),
-    do: Enum.uniq(saved ++ Enum.reject(default, &(&1 in saved)))
-
-  defp merge_defaults(_not_a_list, default), do: default
+  defp merge_defaults(firewall, list) do
+    saved = Map.fetch!(firewall, list)
+    saved = if is_list(saved), do: saved, else: []
+    dismissed = Map.get(firewall.dismissed, list, [])
+    Enum.uniq(saved ++ (default_list(list) -- dismissed))
+  end
 
   @doc """
   Every rule: its id, group, name, what it fires on in a line (`brief`) and
@@ -568,12 +607,27 @@ defmodule MWTClient.Sandbox.Firewall do
         {:error, "A list holds #{@list_limit} entries at most."}
 
       {:ok, entries} ->
-        {:ok, Map.put(firewall, list, entries |> Enum.reverse() |> Enum.uniq())}
+        entries = entries |> Enum.reverse() |> Enum.uniq()
+        {:ok, firewall |> Map.put(list, entries) |> dismiss_defaults(list, entries)}
 
       error ->
         error
     end
   end
+
+  @doc "Restores a list to the current defaults and clears its dismissals."
+  def reset_list(%__MODULE__{} = firewall, list) when list in @lists do
+    firewall
+    |> Map.put(list, default_list(list))
+    |> Map.update!(:dismissed, &Map.delete(&1, list))
+  end
+
+  defp dismiss_defaults(firewall, list, entries) when list in [:protected, :mints] do
+    defaults = Enum.uniq(default_list(list) ++ Map.get(firewall.dismissed, list, []))
+    put_in(firewall.dismissed[list], defaults -- entries)
+  end
+
+  defp dismiss_defaults(firewall, _list, _entries), do: firewall
 
   defp noun(:protected), do: "path"
   defp noun(:mints), do: "host, or host/path"
@@ -583,13 +637,15 @@ defmodule MWTClient.Sandbox.Firewall do
     if String.length(line) <= 200 and String.printable?(line), do: {:ok, line}, else: :error
   end
 
-  # A host, or a host and a path: `*.` before a host covers the names
-  # under it; `*` alone is any one segment of the path.
+  # A host, or a host and a path. A standalone * matches one label or
+  # path segment.
   defp entry(:mints, line) do
     line = String.replace(line, ~r{\A[a-zA-Z][a-zA-Z0-9+.-]*://}, "")
     [host | path] = String.split(line, "/", parts: 2)
 
-    with {:ok, host} <- entry(:trusted, host),
+    host = destination_text(host)
+
+    with true <- hostname?(host, :mint),
          false <- address?(host),
          path = path |> List.first("") |> String.split(["?", "#"], parts: 2) |> hd(),
          true <- String.length(path) <= 200 and path =~ ~r{\A[A-Za-z0-9._~*@:%+=,;!$'()/-]*\z} do
@@ -603,20 +659,13 @@ defmodule MWTClient.Sandbox.Firewall do
   end
 
   defp entry(_destinations, line) do
-    host =
-      line
-      |> String.downcase()
-      |> String.replace(~r{\A[a-z][a-z0-9+.-]*://}, "")
-      |> String.split(["/", "?", "#"], parts: 2)
-      |> hd()
-      |> String.trim_trailing(".")
+    host = destination_text(line)
 
     cond do
       address?(host) ->
-        {:ok, host}
+        {:ok, normalize_address(host)}
 
-      host =~ ~r/\A(\*\.)?[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*\z/ and
-          byte_size(host) <= 253 ->
+      byte_size(host) <= 253 and hostname?(String.replace_prefix(host, "*.", ""), :plain) ->
         {:ok, host}
 
       true ->
@@ -624,7 +673,32 @@ defmodule MWTClient.Sandbox.Firewall do
     end
   end
 
+  defp destination_text(line) do
+    line
+    |> String.downcase()
+    |> String.replace(~r{\A[a-z][a-z0-9+.-]*://}, "")
+    |> String.split(["/", "?", "#"], parts: 2)
+    |> hd()
+    |> String.trim_trailing(".")
+  end
+
+  defp hostname?(host, mode) do
+    labels = String.split(host, ".")
+    {wildcards, names} = Enum.split_with(labels, &(&1 == "*"))
+
+    byte_size(host) <= 253 and names != [] and
+      (wildcards == [] or (mode == :mint and wildcards == ["*"])) and
+      Enum.all?(names, &(&1 =~ ~r/\A[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\z/))
+  end
+
   defp address?(text), do: match?({:ok, _}, :inet.parse_strict_address(String.to_charlist(text)))
+
+  defp normalize_address(host) do
+    case :inet.parse_strict_address(String.to_charlist(host)) do
+      {:ok, ip} -> ip |> Destinations.unmap() |> :inet.ntoa() |> to_string()
+      {:error, :einval} -> host
+    end
+  end
 
   @doc "Whether `host`, a name or an address, is on `entries`."
   @spec listed?(String.t() | nil, [String.t()]) :: boolean()
@@ -644,10 +718,10 @@ defmodule MWTClient.Sandbox.Firewall do
 
   @doc """
   The entry of `mints`, the credential endpoints, that a request to `host`
-  and `path` meets, or nil. The host goes as on the other lists; an
-  entry's path covers the request's when each of its segments is the
-  request's (`*` any one) and the request's may go on after them. The
-  query is not read.
+  and `path` meets, or nil. A plain host entry also covers its subdomains.
+  A wildcard host matches exactly one label at `*`. The path matches
+  case-insensitively at the start of the request's path, with `*` matching
+  one segment. The query is ignored.
 
       iex> alias MWTClient.Sandbox.Firewall
       iex> Firewall.mint(["api.example.com/user/keys"], "API.example.com", "/user/keys/7?x=1")
@@ -674,10 +748,28 @@ defmodule MWTClient.Sandbox.Firewall do
     Enum.find(entries, fn entry ->
       [entry_host | entry_path] = String.split(entry, "/", parts: 2)
 
-      listed?(host, [entry_host]) and
+      mint_host?(host, entry_host) and
         covers?(segments(List.first(entry_path, "")), segments)
     end)
   end
+
+  defp mint_host?(host, pattern) do
+    if String.contains?(pattern, "*") do
+      host_labels = host |> destination_text() |> String.split(".")
+      pattern_labels = String.split(pattern, ".")
+      length(host_labels) == length(pattern_labels) and label_prefix?(pattern_labels, host_labels)
+    else
+      listed?(host, [pattern])
+    end
+  end
+
+  defp label_prefix?(_pattern, []), do: true
+
+  defp label_prefix?(["*" | pattern], [label | rest]) when label != "",
+    do: label_prefix?(pattern, rest)
+
+  defp label_prefix?([same | pattern], [same | rest]), do: label_prefix?(pattern, rest)
+  defp label_prefix?(_pattern, _labels), do: false
 
   # A path as the host sees it, so an obfuscated one still meets its entry:
   # the query dropped, percent-encoding decoded, and `.`/`..` resolved.
@@ -686,6 +778,7 @@ defmodule MWTClient.Sandbox.Firewall do
     |> String.split(["?", "#"], parts: 2)
     |> hd()
     |> decode_percent()
+    |> String.downcase()
     |> String.split("/", trim: true)
     |> resolve_dots([])
   end
@@ -718,16 +811,21 @@ defmodule MWTClient.Sandbox.Firewall do
   def mints_under(entries, hosts) do
     Enum.filter(entries, fn entry ->
       [entry_host | _path] = String.split(entry, "/", parts: 2)
-      bare = String.trim_leading(entry_host, "*.")
-
-      Enum.any?(hosts, fn host ->
-        host = host |> String.trim() |> String.downcase()
-
-        MWTClient.Sandbox.Policy.host_listed?(bare, [host]) or
-          listed?(String.trim_leading(host, "*."), [entry_host])
-      end)
+      Enum.any?(hosts, &mint_overlaps?(String.downcase(String.trim(&1)), entry_host))
     end)
   end
+
+  defp mint_overlaps?("*." <> suffix, pattern) do
+    if String.contains?(pattern, "*") do
+      pattern_labels = pattern |> String.split(".") |> Enum.reverse()
+      suffix_labels = suffix |> String.split(".") |> Enum.reverse()
+      label_prefix?(pattern_labels, suffix_labels)
+    else
+      listed?(pattern, [suffix]) or listed?(suffix, [pattern])
+    end
+  end
+
+  defp mint_overlaps?(host, pattern), do: mint_host?(host, pattern)
 
   @doc """
   The credential endpoint a request to `host` and `path` meets while the
@@ -797,13 +895,10 @@ defmodule MWTClient.Sandbox.Firewall do
   def release(%__MODULE__{isolated: nil} = firewall, _now, _trust?), do: firewall
 
   def release(%__MODULE__{isolated: incident} = firewall, now, trust?) do
-    released = %{incident | released_at: now, released: if(trust?, do: :trust, else: :release)}
     entry = trust? && trust_entry(incident)
-
-    trusted =
-      if entry && not trusted?(firewall, entry),
-        do: firewall.trusted ++ [entry],
-        else: firewall.trusted
+    added? = entry && not trusted?(firewall, entry)
+    released = %{incident | released_at: now, released: if(added?, do: :trust, else: :release)}
+    trusted = if added?, do: firewall.trusted ++ [entry], else: firewall.trusted
 
     %{
       firewall
@@ -815,23 +910,33 @@ defmodule MWTClient.Sandbox.Firewall do
 
   @doc """
   The entry *Trust HOST from now on* adds for `incident`, or nil: the
-  exact name or address the finding saw, never the domain a rule counted
-  it under, so trusting a model's API host (`us-east5-aiplatform.googleapis.com`)
-  doesn't spare everything else of that cloud (`storage.googleapis.com`).
+  name or address the destination rule reported. A DNS tunnel finding
+  reports its parent domain. Trusting a name also covers its subdomains.
   A destination a tunnel names with its port (`example.com:443`) is taken
   without it; one that can't be an entry of the list gives nil.
 
-      iex> MWTClient.Sandbox.Firewall.trust_entry(%{host: "US-East5-aiplatform.googleapis.com"})
+      iex> MWTClient.Sandbox.Firewall.trust_entry(%{rule: :large_upload, host: "US-East5-aiplatform.googleapis.com"})
       "us-east5-aiplatform.googleapis.com"
-      iex> MWTClient.Sandbox.Firewall.trust_entry(%{host: "paste.example.net:80"})
+      iex> MWTClient.Sandbox.Firewall.trust_entry(%{rule: :large_upload, host: "paste.example.net:80"})
       "paste.example.net"
-      iex> MWTClient.Sandbox.Firewall.trust_entry(%{host: "[2001:db8::1]:443"})
+      iex> MWTClient.Sandbox.Firewall.trust_entry(%{rule: :large_upload, host: "[2001:db8::1]:443"})
       "2001:db8::1"
-      iex> MWTClient.Sandbox.Firewall.trust_entry(%{host: nil})
+      iex> MWTClient.Sandbox.Firewall.trust_entry(%{rule: :large_upload, host: nil})
       nil
   """
   @spec trust_entry(map()) :: String.t() | nil
-  def trust_entry(%{host: host}) when is_binary(host) do
+  def trust_entry(%{rule: :scanning, key: :private}), do: nil
+
+  def trust_entry(%{rule: rule, host: host})
+      when is_binary(host) and
+             rule in [
+               :blocked_service,
+               :dns_tunnel,
+               :large_upload,
+               :unusual_port,
+               :dns_bypass,
+               :scanning
+             ] do
     bare =
       cond do
         address?(host) -> host
@@ -861,7 +966,8 @@ defmodule MWTClient.Sandbox.Firewall do
       cpu: %{},
       declined: %{},
       reads: [],
-      said: %{}
+      said: %{},
+      capacity_checked: %{}
     }
   end
 
@@ -932,10 +1038,17 @@ defmodule MWTClient.Sandbox.Firewall do
   before it kept one) drops every window of the rule.
   """
   @spec forget(map(), rule() | nil, term()) :: map()
+  def forget(watch, :large_upload, {:capacity, :uploads}), do: drop_window(watch, :uploads, nil)
   def forget(watch, :large_upload, key), do: drop_window(watch, :uploads, key)
+
+  def forget(watch, :dns_tunnel, {:capacity, window}) when window in [:names, :long],
+    do: drop_window(watch, window, nil)
 
   def forget(watch, :dns_tunnel, key),
     do: watch |> drop_window(:names, key) |> drop_window(:long, key)
+
+  def forget(watch, :scanning, {:capacity, window}) when window in [:ports, :sweep],
+    do: drop_window(watch, window, nil)
 
   def forget(watch, :scanning, :private), do: %{watch | refused: []}
   def forget(watch, :scanning, {:sweep, port}), do: drop_window(watch, :sweep, port)
@@ -957,25 +1070,45 @@ defmodule MWTClient.Sandbox.Firewall do
   def prune(watch, now) do
     %{
       watch
-      | names: prune_map(watch.names, fn {at, _name} -> now - at < @names_window end),
-        long:
-          prune_map(Map.get(watch, :long, %{}), fn {at, _name} -> now - at < @names_window end),
-        uploads: prune_map(watch.uploads, &(now - elem(&1, 0) < @upload_window)),
+      | names: prune_window(watch.names, :names, now),
+        long: prune_window(watch.long, :long, now),
+        uploads: prune_window(watch.uploads, :uploads, now),
         refused: Enum.filter(watch.refused, fn {at, _} -> now - at < @scan_window end),
-        ports: prune_map(watch.ports, fn {at, _port} -> now - at < @scan_window end),
-        sweep:
-          prune_map(Map.get(watch, :sweep, %{}), fn {at, _addr} -> now - at < @scan_window end),
+        ports: prune_window(watch.ports, :ports, now),
+        sweep: prune_window(watch.sweep, :sweep, now),
         declined: Map.filter(watch.declined, fn {_key, {at, _}} -> now - at < @declined_for end),
         reads: Enum.filter(watch.reads, &(now - &1 < @reads_window)),
         said: Map.filter(watch.said, fn {_key, at} -> now - at < @said_for end)
     }
   end
 
-  defp prune_map(map, keep?) do
-    map
-    |> Enum.map(fn {key, entries} -> {key, Enum.filter(entries, keep?)} end)
-    |> Enum.reject(fn {_key, entries} -> entries == [] end)
-    |> Map.new()
+  defp prune_window(windows, window, now) do
+    for {key, entries} <- windows,
+        kept = recent_entries(entries, window, now),
+        kept != [] and kept != %{},
+        into: %{},
+        do: {key, kept}
+  end
+
+  defp recent_entries(buckets, :uploads, now), do: Map.filter(buckets, &recent_upload?(&1, now))
+
+  defp recent_entries(entries, window, now) do
+    duration = if window in [:names, :long], do: @names_window, else: @scan_window
+    Enum.filter(entries, fn {at, _} -> now - at < duration end)
+  end
+
+  @doc "The grants whose placeholders appear as part of a lowercased DNS name."
+  def lookup_owners(name, placeholders) do
+    for {grant, placeholder} <- placeholders,
+        is_binary(placeholder) and byte_size(placeholder) >= 40,
+        String.contains?(name, placeholder |> String.slice(-40, 40) |> String.downcase()),
+        uniq: true,
+        do: grant
+  end
+
+  defp lookup_findings(name, owners) do
+    for grant <- owners,
+        do: {:credential_leak, name, "#{grant}'s placeholder inside a lookup", name, nil}
   end
 
   ## The rules
@@ -984,14 +1117,12 @@ defmodule MWTClient.Sandbox.Firewall do
   # host, port}, or with a cap after them (`capped/2`): the key says what
   # an alert is said once for.
 
+  defp sense(_firewall, watch, {:lookup_leak, name, owners}, _now),
+    do: {watch, lookup_findings(name, owners)}
+
   defp sense(firewall, watch, {:lookup, name, placeholders}, now) do
     name = name |> String.downcase() |> String.trim_trailing(".")
-
-    leaks =
-      for {grant, placeholder} <- placeholders,
-          is_binary(placeholder) and byte_size(placeholder) >= 40,
-          String.contains?(name, placeholder |> String.slice(-40, 40) |> String.downcase()),
-          do: {:credential_leak, name, "#{grant}'s placeholder inside a lookup", name, nil}
+    leaks = lookup_findings(name, lookup_owners(name, placeholders))
 
     if trusted?(firewall, name) do
       {watch, leaks}
@@ -1052,7 +1183,7 @@ defmodule MWTClient.Sandbox.Firewall do
         |> then(&[{now, port} | Enum.reject(&1, fn {_, seen} -> seen == port end)])
         |> Enum.take(@ports_per_address * 2)
 
-      watch = put_in(capped_window(watch, :ports).ports[address], ports)
+      {watch, full} = record_window(watch, :ports, address, ports, now, :scanning)
 
       scanned =
         if length(ports) >= @ports_per_address,
@@ -1064,7 +1195,7 @@ defmodule MWTClient.Sandbox.Firewall do
 
       {watch, swept} = sweep(watch, address, port, now)
 
-      {watch, listed ++ scanned ++ swept}
+      {watch, listed ++ scanned ++ swept ++ full}
     end
   end
 
@@ -1114,40 +1245,12 @@ defmodule MWTClient.Sandbox.Firewall do
     end
   end
 
-  # Counted by domain for a name (so many subdomains of one domain fold
-  # together), by address otherwise. Each flow keeps the name it went to:
-  # the finding names the destination it saw, which is what trusting it
-  # adds, and a name trusted since no longer counts toward its domain.
-  defp sense(firewall, watch, {:upload, destination, port, up, down}, now) do
-    if trusted?(firewall, destination) do
-      {watch, []}
-    else
-      key = upload_key(destination)
-
-      flows =
-        watch.uploads
-        |> Map.get(key, [])
-        |> Enum.filter(&(now - elem(&1, 0) < @upload_window))
-        |> then(&if(up + down > 0, do: [{now, up, down, destination} | &1], else: &1))
-        |> Enum.take(1_000)
-
-      watch = put_in(capped_window(watch, :uploads).uploads[key], flows)
-      counted = untrusted_flows(firewall, flows)
-      sent = counted |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-      back = counted |> Enum.map(&elem(&1, 2)) |> Enum.sum()
-
-      where = if key == destination, do: key, else: "#{destination} (#{key})"
-
-      if sent >= @upload_bytes and back * 4 < sent,
-        do:
-          {watch,
-           [
-             {:large_upload, key,
-              "#{size(sent)} sent to #{where} in 10 minutes, #{size(back)} back", destination,
-              port}
-           ]},
-        else: {watch, []}
-    end
+  defp sense(firewall, watch, {:upload, destinations, port, up, down}, now) do
+    Enum.reduce(List.wrap(destinations), {watch, []}, fn destination, {watch, found} ->
+      destination = String.downcase(destination)
+      {watch, more} = upload(firewall, watch, destination, port, up, down, now)
+      {watch, found ++ more}
+    end)
   end
 
   defp sense(_firewall, watch, {:leak, grant, host, how}, _now) do
@@ -1204,21 +1307,25 @@ defmodule MWTClient.Sandbox.Firewall do
     {watch, [{:real_value, {grant, how}, summary, host, nil}]}
   end
 
-  defp sense(firewall, watch, {:command, text}, _now) do
-    # Quotes and backslashes a shell drops between the letters of a path
-    # (`.ss""h`, `.ss\\h`) are dropped here too, so they hide nothing.
-    folded = text |> String.downcase() |> String.replace(~r/["'\\`]/, "")
+  defp sense(firewall, watch, {:command, text}, now),
+    do: sense(firewall, watch, {:command, text, nil}, now)
 
-    case Enum.find(firewall.protected, &String.contains?(folded, String.downcase(&1))) do
+  defp sense(firewall, watch, {:command, text, dir}, _now) do
+    # Quotes and backslashes a shell drops between letters are dropped
+    # here too. A relative path may name a protected file in this folder.
+    folded = text |> String.downcase() |> String.replace(~r/["'\\`]/, "")
+    candidates = [folded | command_paths(folded, dir)]
+
+    case Enum.find(firewall.protected, fn path ->
+           path = String.downcase(path)
+           Enum.any?(candidates, &String.contains?(&1, path))
+         end) do
       nil ->
         {watch, []}
 
       path ->
         {watch,
-         [
-           {:secret_paths, path, "A command the agent wrote names #{path}, a protected path", nil,
-            nil}
-         ]}
+         [{:secret_paths, path, "A host command names #{path}, a protected path", nil, nil}]}
     end
   end
 
@@ -1273,6 +1380,70 @@ defmodule MWTClient.Sandbox.Firewall do
 
   defp sense(_firewall, watch, _unknown, _now), do: {watch, []}
 
+  defp command_paths(_text, nil), do: []
+
+  defp command_paths(text, dir) do
+    dir = String.downcase(dir)
+
+    relative =
+      for word <- String.split(text, ~r/[\s;|<>&()=]+/, trim: true),
+          Path.type(word) == :relative,
+          do: Path.expand(word, dir)
+
+    [String.trim_trailing(dir, "/") <> "/" | relative]
+  end
+
+  # Keep each name's bytes separately so a later trust entry can exempt
+  # its old bytes without exempting the other names in the same window.
+  defp upload(firewall, watch, destination, port, up, down, now) do
+    if trusted?(firewall, destination) do
+      {watch, []}
+    else
+      key = upload_key(destination)
+
+      buckets = watch.uploads |> Map.get(key, %{}) |> recent_entries(:uploads, now)
+
+      bucket = {Integer.floor_div(now, @minute) * @minute, destination}
+
+      {flows, full} =
+        cond do
+          up + down == 0 ->
+            {buckets, []}
+
+          map_size(buckets) < @upload_buckets or Map.has_key?(buckets, bucket) ->
+            {Map.update(buckets, bucket, {up, down}, fn {sent, back} ->
+               {sent + up, back + down}
+             end), []}
+
+          true ->
+            {buckets,
+             [
+               {:large_upload, key, "Too many upload buckets under #{key} in 10 minutes", nil,
+                nil}
+             ]}
+        end
+
+      {watch, capacity} = record_window(watch, :uploads, key, flows, now, :large_upload)
+      {sent, back} = untrusted_flows(firewall, flows)
+      where = if key == destination, do: key, else: "#{destination} (#{key})"
+
+      found =
+        if sent >= @upload_bytes and back * 4 < sent,
+          do: [
+            {:large_upload, key,
+             "#{size(sent)} sent to #{where} in 10 minutes, #{size(back)} back", destination,
+             port}
+          ],
+          else: []
+
+      {watch, found ++ full ++ capacity}
+    end
+  end
+
+  # Include a bucket while any part of it overlaps the window.
+  defp recent_upload?({{minute, _destination}, _bytes}, now),
+    do: now - (minute + @minute) < @upload_window
+
   # Names shaped to carry data: a long label or a long part before the
   # domain (refused; a few under one domain isolate), many names under one
   # domain, or many bytes of them. Names under a provider's own domain,
@@ -1301,7 +1472,7 @@ defmodule MWTClient.Sandbox.Firewall do
         |> then(&[{now, name} | Enum.reject(&1, fn {_, seen} -> seen == name end)])
         |> Enum.take(@names_per_domain * 3)
 
-      watch = put_in(capped_window(watch, :names).names[domain], names)
+      {watch, full} = record_window(watch, :names, domain, names, now, :dns_tunnel)
 
       bytes =
         names
@@ -1326,7 +1497,7 @@ defmodule MWTClient.Sandbox.Firewall do
             []
         end
 
-      {watch, long ++ many}
+      {watch, long ++ many ++ full}
     end
   end
 
@@ -1343,16 +1514,17 @@ defmodule MWTClient.Sandbox.Firewall do
       |> then(&[{now, name} | Enum.reject(&1, fn {_, seen} -> seen == name end)])
       |> Enum.take(@long_names * 2)
 
-    watch = Map.update(watch, :long, %{domain => long}, &Map.put(&1, domain, long))
+    {watch, full} = record_window(watch, :long, domain, long, now, :dns_tunnel)
 
-    if length(long) >= @long_names,
-      do:
-        {watch,
-         [
-           {:dns_tunnel, domain, "#{length(long)} long names under #{domain} in 10 minutes",
-            domain, nil}
-         ]},
-      else: {watch, [{:dns_tunnel, domain, summary, domain, nil, :block}]}
+    found =
+      if length(long) >= @long_names,
+        do: [
+          {:dns_tunnel, domain, "#{length(long)} long names under #{domain} in 10 minutes",
+           domain, nil}
+        ],
+        else: [{:dns_tunnel, domain, summary, domain, nil, :block}]
+
+    {watch, found ++ full}
   end
 
   # Many distinct addresses on one non-web port in a minute: a sweep for a
@@ -1369,7 +1541,7 @@ defmodule MWTClient.Sandbox.Firewall do
       |> then(&[{now, address} | Enum.reject(&1, fn {_, seen} -> seen == address end)])
       |> Enum.take(@sweep_addresses * 2)
 
-    watch = put_in(capped_window(watch, :sweep).sweep[port], addresses)
+    {watch, full} = record_window(watch, :sweep, port, addresses, now, :scanning)
 
     if length(addresses) >= @sweep_addresses,
       do:
@@ -1377,36 +1549,62 @@ defmodule MWTClient.Sandbox.Firewall do
          [
            {:scanning, {:sweep, port},
             "#{length(addresses)} addresses on port #{port} in a minute", address, port}
-         ]},
-      else: {watch, []}
+         ] ++ full},
+      else: {watch, full}
   end
 
-  # The flows of a window whose name isn't trusted now. A flow counted
-  # before its name was trusted no longer counts toward its domain; each
-  # distinct name is looked up once, as a window holds a thousand flows
-  # and only a few names.
   defp untrusted_flows(firewall, flows) do
-    names = for flow <- flows, tuple_size(flow) == 4, uniq: true, do: elem(flow, 3)
-    trusted = for name <- names, trusted?(firewall, name), into: MapSet.new(), do: name
-
-    if MapSet.size(trusted) == 0,
-      do: flows,
-      else: Enum.reject(flows, &(tuple_size(&1) == 4 and MapSet.member?(trusted, elem(&1, 3))))
+    flows
+    |> Enum.group_by(fn {{_minute, name}, _bytes} -> name end, &elem(&1, 1))
+    |> Enum.reduce({0, 0}, fn {name, totals}, acc ->
+      if trusted?(firewall, name) do
+        acc
+      else
+        Enum.reduce(totals, acc, fn {up, down}, {sent, back} -> {sent + up, back + down} end)
+      end
+    end)
   end
 
-  # What uploads to a name are counted under: its domain, so that
-  # `a.x.example` and `b.x.example` share a window. An address is itself.
+  # Normal domains share a window. An address or a hosted provider's full
+  # name has its own, since other tenants' traffic would skew the ratio.
   defp upload_key(destination) do
-    if address?(destination), do: destination, else: domain(destination)
+    if address?(destination) or provider?(destination), do: destination, else: domain(destination)
   end
 
-  # The names, addresses and destinations are the VM's to make up: a window
-  # starts over before it holds more than `@watched` of them, between the
-  # sweeps that drop what is old (`prune/2`).
-  defp capped_window(watch, key) do
-    if map_size(Map.fetch!(watch, key)) >= @watched,
-      do: Map.put(watch, key, %{}),
-      else: watch
+  defp record_window(watch, window, key, entries, _now, _rule) when entries in [[], %{}],
+    do: {drop_window(watch, window, key), []}
+
+  defp record_window(watch, window, key, entries, now, rule) do
+    windows = Map.fetch!(watch, window)
+
+    if map_size(windows) < @watched or Map.has_key?(windows, key) do
+      {put_in(watch[window][key], entries), []}
+    else
+      # An alert or disabled rule can leave the window full. Limit how
+      # often another new key can make us walk all its entries.
+      watch = prune_at_capacity(watch, window, now)
+
+      if map_size(Map.fetch!(watch, window)) < @watched do
+        {put_in(watch[window][key], entries), []}
+      else
+        {watch,
+         [
+           {rule, {:capacity, window}, "Firewall #{window} window holds #{@watched} active keys",
+            nil, nil}
+         ]}
+      end
+    end
+  end
+
+  defp prune_at_capacity(watch, window, now) do
+    case watch.capacity_checked do
+      %{^window => at} when now - at < 1_000 ->
+        watch
+
+      _ ->
+        windows = prune_window(Map.fetch!(watch, window), window, now)
+        watch |> Map.put(window, windows) |> put_in([:capacity_checked, window], now)
+    end
   end
 
   @doc """
