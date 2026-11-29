@@ -241,4 +241,41 @@ defmodule MWTClient.Sandbox.WaitingCommandTest do
     assert sent.run.error =~ "a grant it needs no longer gives it"
     assert is_nil(sent.run.status)
   end
+
+  # A confined command's values are fetched once you click Run, and a mint
+  # takes up to 30 seconds: what happened meanwhile holds.
+  describe "a confined command whose credential is still being minted" do
+    setup context do
+      go = Path.join(context.base, "go")
+      ran = Path.join(context.base, "ran")
+
+      {token, _sub} =
+        token(context, "until [ -e #{go} ]; do sleep 0.05; done; echo minted-value-0123456789")
+
+      grant = peek(context, %{"script" => "touch #{ran}", "with" => token.credential})
+      card = call(context.username, grant.id)
+      :ok = Sandbox.decide(context.username, card.id, {:run, :send})
+      %{go: go, ran: ran, grant: grant, card: card}
+    end
+
+    test "doesn't start once its grant is off", context do
+      {:ok, _} = Sandbox.turn_off(context.username, context.grant.id)
+      File.write!(context.go, "")
+
+      ended = final(context.username, context.card.id)
+      assert ended.run.state == :done
+      assert ended.run.error =~ "a grant it needs no longer gives it"
+      refute File.exists?(context.ran)
+    end
+
+    test "doesn't start once you stopped it", context do
+      :ok = Sandbox.stop_command(context.username, context.card.id)
+      File.write!(context.go, "")
+
+      ended = final(context.username, context.card.id)
+      assert ended.run.state == :done
+      assert ended.run.error =~ "stopped before it started"
+      refute File.exists?(context.ran)
+    end
+  end
 end

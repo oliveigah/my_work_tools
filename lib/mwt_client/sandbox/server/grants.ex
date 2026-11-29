@@ -641,9 +641,10 @@ defmodule MWTClient.Sandbox.Server.Grants do
   end
 
   @doc """
-  The hosts a network grant leaves out, set (`Grant.except`), and a line
-  in the log saying which. Uses waiting for you are left as they are: a
-  card asked under it is still yours to decide.
+  The hosts a network grant leaves out, set (`Grant.except`), saved and
+  told to the VM's agents as every change to a grant is, and a line in
+  the log saying which. Uses waiting for you are left as they are: a card
+  asked under it is still yours to decide.
   """
   def set_except(state, %Grant{kind: :network} = grant, entries) do
     summary =
@@ -655,6 +656,8 @@ defmodule MWTClient.Sandbox.Server.Grants do
     state
     |> State.replace_grant(%{grant | except: entries})
     |> State.log(%{outcome: :grant, summary: summary, grant_id: grant.id})
+    |> State.write_inbox()
+    |> State.changed()
   end
 
   defp expires_at(:until_off), do: nil

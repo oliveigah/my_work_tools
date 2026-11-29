@@ -225,6 +225,34 @@ defmodule MWTClient.Sandbox.DescribeTest do
     refute comment.pattern == deletion.pattern
   end
 
+  # GitLab and GitHub Enterprise Server: a query's pattern is no allowance
+  # for every document sent to the same path.
+  test "GraphQL under a prefix is GraphQL too, on its own path" do
+    graphql = fn document ->
+      body = Jason.encode!(%{query: document})
+
+      Describe.request(
+        request(%{
+          host: "gitlab.example.com",
+          method: "POST",
+          path: "/api/graphql",
+          headers: [{"content-length", "#{byte_size(body)}"}],
+          body: body
+        })
+      )
+    end
+
+    query = graphql.("query { currentUser { username } }")
+    mutation = graphql.("mutation { destroySnippet(input: {id: 1}) { errors } }")
+
+    assert query.title == "GraphQL query currentUser on gitlab.example.com"
+
+    assert ["POST gitlab.example.com/api/graphql", "query currentUser", _digest] =
+             String.split(query.pattern, " · ")
+
+    refute query.pattern == mutation.pattern
+  end
+
   test "a body MWT holds only the start of is said, and a GraphQL one is like no other" do
     document = ~s({"query":"query { viewer { login } }"})
 

@@ -145,12 +145,15 @@ defmodule MWTClient.Sandbox.Forwarder.SSH do
 
   defp bracket(target), do: if(String.contains?(target, ":"), do: "[#{target}]", else: target)
 
+  # ssh expands `${VAR}` in what it is given, a forward's target included:
+  # it runs with only what it needs of MWT's environment.
   defp control(conn, args) do
     MWTClient.Executable.cmd(
       "timeout",
       ["#{@control_timeout}", conn.ssh, "-S", conn.control, "-F", "/dev/null"] ++
         options(["BatchMode=yes", "LogLevel=ERROR"]) ++ args,
-      stderr_to_stdout: true
+      stderr_to_stdout: true,
+      env: for({name, _value} <- System.get_env(), name not in ["PATH", "HOME"], do: {name, nil})
     )
   end
 

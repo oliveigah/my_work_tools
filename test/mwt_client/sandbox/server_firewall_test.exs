@@ -329,6 +329,41 @@ defmodule MWTClient.Sandbox.ServerFirewallTest do
     assert :ok = Gate.lookup(username, "example.com")
   end
 
+  # The watch marks the VM isolated, then tells the server, which ends
+  # before it hears: the restarted server carries the isolation out.
+  test "an isolation marked but never recorded is carried out when the server starts again",
+       %{username: username} do
+    finding = %{
+      rule: :large_upload,
+      action: :isolate,
+      summary: "6 MiB sent to files.example",
+      host: "files.example",
+      port: 443,
+      key: "files.example"
+    }
+
+    pid = Store.whereis(Server, username)
+    ref = Process.monitor(pid)
+    :sys.suspend(pid)
+    Gate.trip(username, finding)
+
+    capture_log(fn ->
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    end)
+
+    MWTClient.VaultHelpers.restarted(Server, username, pid)
+
+    assert %{rule: :large_upload, host: "files.example"} =
+             Sandbox.firewall(username).firewall.isolated
+
+    assert :refuse = Gate.lookup(username, "example.com")
+
+    :ok = Sandbox.firewall_release(username, false)
+    refute isolated?(username)
+    assert :ok = Gate.lookup(username, "example.com")
+  end
+
   test "a grant whose time ran out while isolated is off after the release",
        %{username: username} do
     grant = github(username)

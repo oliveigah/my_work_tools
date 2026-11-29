@@ -324,6 +324,7 @@ defmodule MWTClient.Sandbox.Server do
 
     state =
       state
+      |> isolate_tripped()
       |> Gate.publish()
       |> Grants.close_unlive()
       |> State.write_inbox()
@@ -358,6 +359,22 @@ defmodule MWTClient.Sandbox.Server do
 
   # A new identity's VM gets what this machine can spare (`Resources.suggested/1`).
   defp default_settings, do: struct!(Settings, Resources.suggested(Resources.host()))
+
+  # The watch marks the VM isolated before it tells this process
+  # (`Watch.isolate/3`), and this process marks it before it records it: a
+  # mark from before a restart that the state doesn't hold is an isolation
+  # never carried out, which would refuse everything the VM sends while
+  # every page said it wasn't isolated, with nothing to release. It is
+  # carried out now.
+  defp isolate_tripped(state) do
+    case Gate.tripped(state.username) do
+      cause when cause == :you or is_map_key(cause, :rule) ->
+        if Firewall.isolated?(state), do: state, else: Firewall.isolate(state, cause)
+
+      _none ->
+        state
+    end
+  end
 
   # File grants saved before they were gone (2026-11-18), dropped on
   # restore with their values (`State.restore/2`), said once in Activity.
@@ -2421,7 +2438,8 @@ defmodule MWTClient.Sandbox.Server do
   defp info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
 
   # Crash reports print the state; the vault key, real values, minted
-  # tokens, private keys and commands' output must never reach a log.
+  # tokens and the ID tokens beside them, values made from grants (signed
+  # JWTs), private keys and commands' output must never reach a log.
   @impl true
   def format_status(status) do
     Map.update(status, :state, nil, fn
@@ -2433,6 +2451,8 @@ defmodule MWTClient.Sandbox.Server do
           Map.new(Map.get(state, :values, %{}), fn {id, _} -> {id, :redacted} end)
         )
         |> Map.replace(:minted, :redacted)
+        |> Map.replace(:id_tokens, :redacted)
+        |> Map.replace(:made, :redacted)
         |> Map.replace(:sync, :redacted)
         |> Map.replace(:inbox_sync, :redacted)
         |> Map.replace(:minting, :redacted)

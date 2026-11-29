@@ -353,6 +353,10 @@ defmodule MWTClient.Sandbox.Server.HostRuns do
   credential's placeholder in, and in its token file,
   `/mnt/mwt/tokens/<id>`, as in the VM. `confine` is how its card says it
   runs (`Approval.confine`), fixed as it was asked.
+
+  A mint takes up to 30 seconds, so nothing starts unless the card, as it
+  is once the values are at hand, still runs (you didn't stop it, nor did
+  an isolation) and is still allowed (`still/2`).
   """
   def run_confined(state, approval, job, %{with: with} = confine) do
     withs = for id <- with, found = credential_view(state, id), found != nil, do: found
@@ -363,8 +367,11 @@ defmodule MWTClient.Sandbox.Server.HostRuns do
       })
     else
       fetch_all(state, withs, [], fn state, result ->
-        case result do
-          {:ok, pairs} ->
+        case {result, still_starting(state, approval.id)} do
+          {_result, {:refused, words}} ->
+            finished_command(state, approval.id, %{error: words})
+
+          {{:ok, pairs}, :ok} ->
             server = self()
             id = approval.id
             reads = Map.get(state.settings, :confine_reads)
@@ -374,10 +381,27 @@ defmodule MWTClient.Sandbox.Server.HostRuns do
               HostRun.run(job, fn group -> send(server, {:command_started, id, group}) end)
             end)
 
-          {:error, message} ->
+          {{:error, message}, :ok} ->
             finished_command(state, approval.id, %{error: message})
         end
       end)
+    end
+  end
+
+  # The card as the state holds it now, not as it was when its values were
+  # asked for: stopped meanwhile, by you or an isolation, or no longer
+  # allowed, it doesn't start.
+  defp still_starting(state, id) do
+    case {Enum.find(state.approvals, &(&1.id == id)), Map.get(state.running, id)} do
+      {%Approval{run: %{state: :running, stopped: false}} = current, running}
+      when running != :stop ->
+        case still(state, current) do
+          :ok -> :ok
+          {:refused, why} -> {:refused, refused_words(why)}
+        end
+
+      _stopped_or_gone ->
+        {:refused, "stopped before it started"}
     end
   end
 

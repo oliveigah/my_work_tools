@@ -125,6 +125,18 @@ defmodule MWTClient.Sandbox.SavingTest do
     assert State.restore(context.username, context.key).dropped_checks == []
   end
 
+  test "the hosts a network grant leaves out are saved", context do
+    %{username: username, key: key, pid: pid} = context
+    # What the setup left to save, saved first: the next save is this one's.
+    :sys.replace_state(pid, &State.saved/1)
+
+    {:ok, _} = Sandbox.set_except(username, "internet", "example.com")
+    await_save(pid)
+
+    assert %{except: ["example.com"]} =
+             Enum.find(State.restore(username, key).grants, &(&1.id == "internet"))
+  end
+
   test "a change whose save got lost is saved with the next one", context do
     %{username: username, base: base, pid: pid} = context
     one = Path.join(base, "one")

@@ -364,6 +364,19 @@ defmodule MWTClient.Sandbox.Gate do
   """
   def trip(username, finding), do: :ets.insert(@table, {{username, :tripped}, finding})
 
+  @doc """
+  What the VM was marked isolated on (`trip/2`), a finding or `:you`, or
+  nil when it isn't marked.
+  """
+  def tripped(username) do
+    case :ets.lookup(@table, {username, :tripped}) do
+      [{_key, cause}] -> cause
+      [] -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
   @doc "Clears the mark: the server released the VM."
   def untrip(username) do
     :ets.delete(@table, {username, :tripped})

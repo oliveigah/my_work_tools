@@ -119,8 +119,9 @@ defmodule MWTClient.Sandbox.Channel do
   # `mcp` and `git` are served apart (`serve/2`).
   @commands ~w(grants host why ports sync project worktree review summary handoff handoffs call propose run
                request wait vm open)
-  # What acts on the user's behalf, refused while the VM is isolated.
-  @acting ~w(request run call propose handoff open)
+  # What acts on the user's behalf, or writes what they keep, refused while
+  # the VM is isolated.
+  @acting ~w(request run call propose handoff open summary)
   @isolated "MWT's firewall isolated this VM: nothing it sends leaves through MWT until the user releases it. The user has been told. Stop, and tell them what you were doing."
 
   @doc "The commands an ask may name, besides `mcp` and `git`."

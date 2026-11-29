@@ -82,8 +82,8 @@ defmodule MWTClient.Sandbox.Describe do
           String.ends_with?(route, "/info/refs") ->
             refs(request, route, query)
 
-          route == "/graphql" and method == "POST" ->
-            graphql(request)
+          String.ends_with?(route, "/graphql") and method == "POST" ->
+            graphql(request, route)
 
           method == "POST" and grpc?(request) and route =~ ~r{\A/[^/]+/[^/]+\z} ->
             grpc(request, route)
@@ -318,7 +318,7 @@ defmodule MWTClient.Sandbox.Describe do
   # is the author's, so "allow similar" goes by the whole document: the same
   # document with other variables is similar, another document with the
   # same name is not.
-  defp graphql(request) do
+  defp graphql(request, route) do
     {label, fields, variables, digest} =
       case StrictJson.decode(request.body) do
         {:ok, %{"query" => document} = body} when is_binary(document) ->
@@ -345,7 +345,7 @@ defmodule MWTClient.Sandbox.Describe do
     # pattern: the next one sent the same way could do anything.
     pattern =
       if label != "unknown" and match?({:ok, _data, true}, payload(request)),
-        do: "POST #{request.host}/graphql · #{label} · #{digest}"
+        do: "POST #{request.host}#{route} · #{label} · #{digest}"
 
     %{
       title: "GraphQL #{label} on #{request.host}",

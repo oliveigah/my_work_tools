@@ -23,11 +23,12 @@ defmodule MWTClient.Sandbox.Ports do
   loopback when the server listens there or on every address.
 
   A report is the VM's word, so nothing in it is taken on trust: ports must
-  be numbers in range, process names and folders are shown as text only,
-  and at most `max_listeners/0` lines are read. The watcher reports only the
-  range, and `plan/1` leaves out anything else. All a false report can do
-  is have MWT listen on the range of the VM's own address here, and connect,
-  in the VM, to ports nothing listens on.
+  be numbers in range, addresses IP addresses (or `*`), process names and
+  folders are shown as text only, and at most `max_listeners/0` lines are
+  read. The watcher reports only the range, and `plan/1` leaves out
+  anything else. All a false report can do is have MWT listen on the range
+  of the VM's own address here, and connect, in the VM, to ports nothing
+  listens on.
 
   `MWTClient.Sandbox.Forwarder` keeps the forwards in step; this module only
   decides.
@@ -133,18 +134,30 @@ defmodule MWTClient.Sandbox.Ports do
   # `127.0.0.1:4000`, `[::1]:4000`, `*:4000`, `127.0.0.53%lo:53`.
   defp split_address(local) do
     with [port_text, host] <- local |> String.reverse() |> String.split(":", parts: 2),
-         {port, ""} when port in 1..65_535 <- port_text |> String.reverse() |> Integer.parse() do
-      host =
-        host
-        |> String.reverse()
-        |> String.trim_leading("[")
-        |> String.trim_trailing("]")
-        |> String.replace(~r/%.*$/, "")
-        |> String.replace_prefix("::ffff:", "")
-
+         {port, ""} when port in 1..65_535 <- port_text |> String.reverse() |> Integer.parse(),
+         {:ok, host} <-
+           host
+           |> String.reverse()
+           |> String.trim_leading("[")
+           |> String.trim_trailing("]")
+           |> String.replace(~r/%.*$/, "")
+           |> String.replace_prefix("::ffff:", "")
+           |> bind() do
       {host, port}
     else
       _ -> nil
+    end
+  end
+
+  # `*` or an IP address, written out again as `:inet` writes it: the one
+  # a server listens on becomes the target of an `ssh -L` here, where ssh
+  # expands `${VAR}` and `%` tokens, so nothing else of a report gets there.
+  defp bind("*"), do: {:ok, "*"}
+
+  defp bind(host) do
+    case :inet.parse_strict_address(:binary.bin_to_list(host)) do
+      {:ok, address} -> {:ok, address |> :inet.ntoa() |> List.to_string()}
+      {:error, _reason} -> :error
     end
   end
 

@@ -190,6 +190,31 @@ defmodule MWTClient.Sandbox.ForwarderTest do
     snapshot(&(&1.status == :waiting))
   end
 
+  # ssh expands `${VAR}` in a forward's target: what it could expand is
+  # only what it needs.
+  @tag :tmp_dir
+  test "the real tunnel's ssh has PATH and HOME of MWT's environment, nothing else", %{
+    tmp_dir: dir
+  } do
+    ssh = Path.join(dir, "ssh")
+    env = ssh <> ".env"
+    File.write!(ssh, ~s(#!/bin/sh\nenv > "$0.env"\n))
+    File.chmod!(ssh, 0o755)
+
+    conn = %{ssh: ssh, control: Path.join(dir, "control"), host: "root@vm"}
+    assert :ok = Forwarder.SSH.forward(conn, @address, 4100, "127.0.0.1")
+
+    names =
+      env
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&hd(String.split(&1, "=", parts: 2)))
+
+    assert "PATH" in names and "HOME" in names
+    # What the shell sets itself.
+    assert names -- ["PATH", "HOME", "PWD", "SHLVL", "_", "OLDPWD"] == []
+  end
+
   test "stopping closes the tunnel", %{agent: agent} do
     start(agent)
     assert_receive {:tunnel, :open, ref, _opts}

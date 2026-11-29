@@ -1115,6 +1115,54 @@ defmodule MWTClient.Sandbox.ServerTest do
     assert length(waiting.()) == most
   end
 
+  # A network grant that asks holds the requests on what it opened as a
+  # token grant holds its own: as bounded, refused as such, and the server
+  # goes on.
+  test "requests a network grant asks about are bounded the same way", %{username: username} do
+    {:ok, corp} =
+      Sandbox.create_grant(username, %{
+        "kind" => "network",
+        "name" => "Corp",
+        "purpose" => "The corp network",
+        "destinations" => "*.corp.example:443"
+      })
+
+    {:ok, _} = Sandbox.turn_on(username, corp.id, 60, :ask)
+
+    request = %{
+      host: "wiki.corp.example",
+      port: 443,
+      method: "GET",
+      path: "/page",
+      headers: [{"host", "wiki.corp.example"}],
+      body: "",
+      under: corp.id
+    }
+
+    server = Store.whereis(Server, username)
+    callers = MWTClient.Sandbox.Server.Approvals.max_waiters()
+
+    held =
+      for _ <- 1..callers,
+          do:
+            Task.async(fn -> Server.call(username, {:authorize_network, request}, :infinity) end)
+
+    card = fn -> Enum.find(Sandbox.snapshot(username).waiting, &(&1.host =~ "wiki")) end
+
+    Enum.find(1..200, fn _ ->
+      match?(%{retries: retries} when retries == callers - 1, card.()) or
+        (Process.sleep(10) && false)
+    end)
+
+    assert card.().retries == callers - 1
+    assert {:deny, 429, body} = Server.call(username, {:authorize_network, request})
+    assert %{"code" => "mwt_too_many_waiting", "grant" => "Corp"} = Jason.decode!(body)
+    assert Store.whereis(Server, username) == server
+
+    :ok = Sandbox.decide(username, card.().id, :deny)
+    for task <- held, do: assert({:deny, 403, _} = Task.await(task))
+  end
+
   test "connections waiting for you are bounded too", %{username: username} do
     {:ok, tunnel} =
       Sandbox.create_grant(username, %{
@@ -1461,6 +1509,16 @@ defmodule MWTClient.Sandbox.ServerTest do
              "ghp_real_value_0123456789"
 
     assert inspect(status, limit: :infinity) =~ ":redacted"
+
+    # What a mint printed beside its value, and values made from a grant.
+    made = %{
+      state: %{
+        id_tokens: %{{"g", "s"} => "eyJ.id-token.sig"},
+        made: %{"mwt-made-x" => %{value: "eyJ.made-jwt.sig"}}
+      }
+    }
+
+    refute inspect(Server.format_status(made), limit: :infinity) =~ "eyJ."
   end
 
   test "the inbox holds placeholders and git's answers, never stored values", %{

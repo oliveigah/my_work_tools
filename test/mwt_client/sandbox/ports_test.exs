@@ -34,6 +34,37 @@ defmodule MWTClient.Sandbox.PortsTest do
       lines = for port <- 2000..2999, do: "LISTEN 0 1 127.0.0.1:#{port} 0.0.0.0:*"
       assert length(Ports.parse(Enum.join(lines, "\n"))) == Ports.max_listeners()
     end
+
+    # The address a server listens on is where ssh connects to, in a `-L`
+    # it expands `${VAR}` and `%` tokens in: only an address gets there.
+    test "has addresses, written as :inet writes them, or `*`" do
+      report =
+        Enum.map_join(
+          [
+            "${HOME}:4101",
+            "[${SSH_AUTH_SOCK}]:4102",
+            "%d:4103",
+            "localhost:4104",
+            "127.1:4105",
+            "[::ffff:127.0.0.2]:4106",
+            "[0:0:0:0:0:0:0:1]:4107",
+            "127.0.0.53%lo:4108",
+            "*:4109"
+          ],
+          "\n",
+          &"LISTEN 0 1 #{&1} 0.0.0.0:*"
+        )
+
+      assert [
+               %{port: 4106, binds: ["127.0.0.2"]},
+               %{port: 4107, binds: ["::1"]},
+               %{port: 4108, binds: ["127.0.0.53"]},
+               %{port: 4109, binds: ["*"]}
+             ] = Ports.parse(report)
+
+      assert ["127.0.0.2", "::1", "127.0.0.53", "127.0.0.1"] =
+               report |> Ports.parse() |> Ports.plan() |> Enum.map(& &1.target)
+    end
   end
 
   describe "the plan" do

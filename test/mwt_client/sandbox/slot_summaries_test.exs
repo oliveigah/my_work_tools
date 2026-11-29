@@ -3,6 +3,7 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
 
   alias MWTClient.Sandbox
   alias MWTClient.Sandbox.{Channel, Handoff, HandoffRecords, Handoffs, Projects}
+  alias MWTClient.Sandbox.SlotSummaryRecords
 
   test "the CLI records prompts and updates and keeps each handoff's own entries",
        %{username: username, base: base} = context do
@@ -125,6 +126,73 @@ defmodule MWTClient.Sandbox.SlotSummariesTest do
 
     assert {:ok, %{slots: [_, %{summary: [%{title: "One update."}]}]}} =
              Projects.slots(username, "app")
+  end
+
+  test "an entry over its size, or a timeline full, is refused; a full one lists its latest",
+       %{username: username, base: base} = context do
+    assert {:ok, _} = Sandbox.update_settings(username, %{"timeline_recording" => true})
+    {_project, tree} = project_with_worktree(context)
+
+    assert {:ok, _, _, :already, _, _} =
+             Projects.take_slot(username, tree, :resume, "fix", thread: "holder")
+
+    big = Path.join(base, "big.md")
+    File.write!(big, String.duplicate("x", 256 * 1024 + 1))
+
+    assert {1, details} =
+             Channel.answer(
+               "summary",
+               %{"cwd" => tree, "thread_id" => "holder", "text" => "Big", "details" => big},
+               username
+             )
+
+    assert details =~ "over 256 KiB"
+
+    assert {:error, title} =
+             append(username, tree, "holder", String.duplicate("t", 4 * 1024 + 1))
+
+    assert title =~ "over 4 KiB"
+
+    # Straight into the store, as many as it keeps, then one more.
+    max = SlotSummaryRecords.max_entries()
+    entry = fn n -> %{at: DateTime.utc_now(), kind: :status, title: "#{n}", detail: ""} end
+
+    for n <- 1..max,
+        do: assert(:ok = SlotSummaryRecords.append(username, "p", "t", 0, entry.(n)))
+
+    assert {:error, full} = SlotSummaryRecords.append(username, "p", "t", 0, entry.(max + 1))
+    assert full =~ "holds #{max} entries"
+
+    # Another timeline rejoining it is listed by its latest entries.
+    :ok = SlotSummaryRecords.append(username, "p", "t", 1, entry.("rejoined"))
+
+    MWTClient.Storage.run(username, :library, fn repo ->
+      SlotSummaryRecords.rejoin(repo, 1, 0, "t")
+    end)
+
+    listed = SlotSummaryRecords.list(username, "p", "t", 0)
+    assert length(listed) == max
+    assert [%{title: "2"} | _] = listed
+    assert List.last(listed).title == "rejoined"
+  end
+
+  test "an isolated VM records nothing", %{username: username} = context do
+    {_project, tree} = project_with_worktree(context)
+
+    assert {:ok, _, _, :already, _, _} =
+             Projects.take_slot(username, tree, :resume, "fix", thread: "holder")
+
+    :ok = Sandbox.firewall_isolate(username)
+
+    assert {1, words} =
+             Channel.answer(
+               "summary",
+               %{"cwd" => tree, "thread_id" => "holder", "text" => "While isolated"},
+               username
+             )
+
+    assert words =~ "MWT's firewall isolated this VM"
+    assert {:ok, %{slots: [_, %{summary: []}]}} = Projects.slots(username, "app")
   end
 
   test "reopening and resuming a pruned handoff brings back its live entries",

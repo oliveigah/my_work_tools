@@ -102,6 +102,7 @@ defmodule MWTClient.Sandbox.Server.Approvals do
       case held do
         :connection -> {:deny, message}
         {:request, _request} -> Values.deny(429, "mwt_too_many_waiting", message, grant)
+        {:network_request, _request} -> Values.deny(429, "mwt_too_many_waiting", message, grant)
       end
     )
 
