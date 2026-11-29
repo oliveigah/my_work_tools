@@ -89,6 +89,8 @@ defmodule MWTClient.Sandbox.AgentsTest do
 
       assert Enum.any?(lines, &match?(["mcp-" <> _ | _], &1)), "#{agent.name()} gets no MWT tools"
 
+      for pattern <- agent.leaves(), do: assert(["ignore", pattern] in lines)
+
       for {retired, :command} <- agent.retired(),
           do: assert(["retire", retired, "handoff-command.md"] in lines)
     end

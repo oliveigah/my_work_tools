@@ -54,5 +54,8 @@ defmodule MWTClient.Sandbox.Agents.Claude do
     }
 
   @impl true
+  def leaves, do: []
+
+  @impl true
   def retired, do: []
 end

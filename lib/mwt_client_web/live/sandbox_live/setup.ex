@@ -132,6 +132,8 @@ defmodule MWTClientWeb.SandboxLive.Setup do
       </.step>
     </ol>
 
+    <.build_log :if={@image.building? or @image.error} image={@image} />
+
     <.connect_card
       vm={@vm}
       launcher={@tools.launcher}
@@ -183,6 +185,40 @@ defmodule MWTClientWeb.SandboxLive.Setup do
         {render_slot(@inner_block)}
       </div>
     </li>
+    """
+  end
+
+  attr :image, :map, required: true
+
+  # The build as it goes, and why it failed, where you started it: the last
+  # lines of its log, the whole of it in Settings.
+  defp build_log(assigns) do
+    ~H"""
+    <div id="setup-image-log" class="mb-6 overflow-hidden rounded-xl border border-line bg-panel">
+      <div class="flex items-center justify-between gap-3 border-b border-line-soft px-4 py-2">
+        <p class="text-xs font-semibold text-ink">
+          {if @image.building?, do: "Building the image", else: "The image didn't build"}
+        </p>
+        <.link
+          patch={~p"/tools/sandbox/settings?tab=build"}
+          class="text-[11px] text-accent hover:underline"
+        >
+          The whole log
+        </.link>
+      </div>
+      <p
+        :if={@image.error}
+        id="setup-image-error"
+        class="border-b border-bad/30 bg-bad-soft/20 px-4 py-2 text-[11px] text-bad"
+      >
+        {@image.error}
+      </p>
+      <pre
+        id="setup-image-log-tail"
+        class="max-h-64 overflow-auto bg-deep/60 px-4 py-3 font-mono text-[10px] leading-4 text-muted"
+        phx-no-curly-interpolation
+      ><%= @image.log |> Enum.take(30) |> Enum.reverse() |> Enum.join("\n") %></pre>
+    </div>
     """
   end
 

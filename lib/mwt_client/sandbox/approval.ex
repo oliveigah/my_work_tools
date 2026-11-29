@@ -29,8 +29,10 @@ defmodule MWTClient.Sandbox.Approval do
     * **tool** (`kind: :tool`) - an agent in the VM calls one of MWT's own
       tools through a grant that asks (`MWTClient.Sandbox.MwtTools`):
       changing a note, a diagram or a flash card, or, past the hour's
-      limit, adding one. `tool` says what (`t:tool/0`); `applied`, once
-      allowed, how the change went, for `mwt wait`. A use like requests,
+      limit, adding one. `tool` says what (`t:tool/0`); `later`, that a
+      call of it stopped waiting, so MWT makes it once allowed, once
+      however many did; `applied`, once allowed, how the change went, for
+      `mwt wait`. A use like requests,
       it is let through by allowances: *Allow similar* covers changes to
       the same item.
 
@@ -124,6 +126,7 @@ defmodule MWTClient.Sandbox.Approval do
     pins: [],
     repin: false,
     retries: 0,
+    later: false,
     status: :waiting
   ]
 
@@ -253,6 +256,7 @@ defmodule MWTClient.Sandbox.Approval do
           definition: binary() | nil,
           confine: %{confined: boolean(), with: [String.t()], writes_dir: boolean()} | nil,
           tool: tool() | nil,
+          later: boolean(),
           applied: {:ok | :error, String.t()} | nil,
           values: [{String.t(), String.t()}],
           script_from: :agent | :grant,

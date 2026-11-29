@@ -23,6 +23,9 @@
 #                          through Claude Code's own command (claude mcp
 #                          add-json, user scope). One there already, MWT's
 #                          or one you changed, is left as it is;
+#       ignore PATTERN     what the agent leaves in the folders it works in,
+#                          as git's excludes file writes it: ignored by git
+#                          in every repository, so a clean slot stays clean;
 #   - the memo tool, MWT's own copy of OptMem, onto the VM's memory disk
 #     (/root/.optmem), with an empty memory when there is none, while the
 #     OptMem feature is on (off, MWT sends none); and the longest memory
@@ -58,15 +61,18 @@ manifest=$inbox/agents.manifest
 begin='<!-- mwt:begin'
 finish='<!-- mwt:end -->'
 
+# put_block FILE BLOCK BEGIN FINISH: the text of the file BLOCK, which
+# starts with a line BEGIN and ends with one FINISH, at the top of FILE, or
+# where it was in FILE before.
 put_block() {
-  local file=$1 partial
+  local file="$1" text="$2" opening="$3" closing="$4" partial
   mkdir -p "$(dirname "$file")" || return 1
   [ -e "$file" ] || : > "$file"
   partial=$(mktemp "$file.XXXXXX") || return 1
 
-  if grep -qF -- "$begin" "$file"; then
+  if grep -qF -- "$opening" "$file"; then
     # Replaced where it was. A block that was never closed runs to the end.
-    awk -v block="$block" -v begin="$begin" -v finish="$finish" '
+    awk -v block="$text" -v begin="$opening" -v finish="$closing" '
       !inside && index($0, begin) == 1 {
         while ((getline line < block) > 0) print line
         inside = 1
@@ -77,7 +83,7 @@ put_block() {
     ' "$file" > "$partial"
   else
     {
-      cat "$block"
+      cat "$text"
       [ -s "$file" ] && echo
       cat "$file"
     } > "$partial"
@@ -180,35 +186,72 @@ PYTHON
     { echo "mwt-boot: could not add MWT's tools to $1" >&2; status=1; }
 }
 
+# Within 15 s: MWT gives the whole script 60, and the steps after this one
+# (the memo tool, MWT's CA, `mwt ports --watch`) must still run when Claude
+# Code hangs.
 mcp_claude() {
   [ -z "${MWT_INBOX:-}" ] && command -v claude >/dev/null 2>&1 || return 0
-  said=$(timeout 60 claude mcp add-json --scope user mwt \
+  said=$(timeout 15 claude mcp add-json --scope user mwt \
     "{\"type\":\"stdio\",\"command\":\"$inbox/bin/mwt\",\"args\":[\"mcp\"]}" </dev/null 2>&1)
+  ran=$?
   case $said in
     *Added* | *"already exists"*) ;;
-    *) echo "mwt-boot: could not add MWT's tools to Claude Code: $said" >&2 ;;
+    *)
+      [ $ran -eq 124 ] && said="it didn't answer in 15 s"
+      echo "mwt-boot: could not add MWT's tools to Claude Code: $said" >&2
+      status=1
+      ;;
   esac
+}
+
+# What agents leave in the folders they work in, ignored by git in every
+# repository of the VM: a block of git's own excludes file (the one
+# core.excludesFile names, or ~/.config/git/ignore), between two markers,
+# put back at every boot. MWT reads a slot's state with git, so a folder
+# an agent drops at a slot's top would make a clean slot look changed.
+put_ignored() {
+  local text put
+  [ -s "$ignored" ] || grep -qsF '# mwt:begin' "$excludes" || return 0
+  text=$(mktemp) || return 1
+  {
+    echo "# mwt:begin: what the agents MWT supports leave in the folders they work in. MWT's boot script puts it back."
+    cat "$ignored"
+    echo "# mwt:end"
+  } > "$text"
+  put_block "$excludes" "$text" '# mwt:begin' '# mwt:end'
+  put=$?
+  rm -f "$text"
+  return $put
 }
 
 # Each agent's parts, a step a line. The steps come on their own descriptor:
 # what a step runs may read its standard input.
+ignored=$(mktemp)
 if [ -r "$manifest" ]; then
   tab=$(printf '\t')
   while IFS=$tab read -r step first second <&3; do
     case $step in
       '' | '#'*) ;;
       block)
-        [ -r "$block" ] && { put_block "$HOME/$first" || { echo "mwt-boot: could not write $HOME/$first" >&2; status=1; }; }
+        [ -r "$block" ] && { put_block "$HOME/$first" "$block" "$begin" "$finish" || { echo "mwt-boot: could not write $HOME/$first" >&2; status=1; }; }
         ;;
       copy) [ -r "$inbox/$first" ] && put_copy "$inbox/$first" "$HOME/$second" ;;
       retire) retire "$HOME/$first" "$inbox/$second" ;;
       mcp-toml) [ -x "$inbox/bin/mwt" ] && mcp_toml "$HOME/$first" ;;
       mcp-json) [ -x "$inbox/bin/mwt" ] && mcp_json "$HOME/$first" ;;
       mcp-claude) [ -x "$inbox/bin/mwt" ] && mcp_claude ;;
+      ignore) printf '%s\n' "$first" >> "$ignored" ;;
       *) echo "mwt-boot: no step $step, in $manifest" >&2; status=1 ;;
     esac
   done 3<"$manifest"
 fi
+
+if command -v git >/dev/null 2>&1; then
+  excludes=$(git config --global --path --get core.excludesFile 2>/dev/null) ||
+    excludes=${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore
+  put_ignored || { echo "mwt-boot: could not write what git ignores, in $excludes" >&2; status=1; }
+fi
+rm -f "$ignored"
 
 if [ -x "$inbox/bin/memo" ]; then
   optmem=$HOME/.optmem

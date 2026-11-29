@@ -299,6 +299,55 @@ defmodule MWTClient.Sandbox.MwtToolsTest do
     assert {:ok, %{body: "later", version: 2}} = Notes.get(username, note.id)
   end
 
+  test "sent again after it stopped waiting, a call is still made once when allowed",
+       %{username: username} do
+    server = Store.whereis(Server, username)
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(server, &%{&1 | tool_creates: List.duplicate({now, 10}, 200)})
+    args = %{"title" => "Only once", "body" => ""}
+
+    said = error!(call(vm(username, wait_ms: 50), "create_note", args))
+    [_, id] = Regex.run(~r/as ask (tool-[a-z0-9]+)/, said)
+
+    # Told not to, the agent sends it again: it joins the card, and stops
+    # waiting too.
+    assert error!(call(vm(username, wait_ms: 50), "create_note", args)) =~ "as ask #{id}"
+    assert [%{id: ^id, retries: 1, later: true}] = Sandbox.snapshot(username).waiting
+    assert Server.call(username, {:apply_later, id}) == :claimed
+
+    :ok = Sandbox.decide(username, id, :allow_once)
+
+    assert {0, "Made" <> _} = wait_until(fn -> answer_wait(username, id) end)
+    assert [_one] = username |> Notes.list() |> Enum.filter(&(&1.title == "Only once"))
+  end
+
+  test "a caller that ends while it waits takes no place among those held, and the answered go",
+       %{username: username} do
+    server = Store.whereis(Server, username)
+    {:ok, note} = Notes.save(username, Note.new_id(), %{body: "mine"})
+    said = error!(call(vm(username, wait_ms: 50), "update_note", change(note, 1, "theirs")))
+    [_, id] = Regex.run(~r/as ask (tool-[a-z0-9]+)/, said)
+
+    # The change made once allowed waits on the card already: one more,
+    # as `mwt wait` does.
+    held = fn -> server |> :sys.get_state() |> Map.fetch!(:waiters) |> Map.get(id, []) end
+    watched = fn -> map_size(:sys.get_state(server).waiter_monitors) end
+    wait_until(fn -> length(held.()) == 1 || nil end)
+
+    {pid, ref} = spawn_monitor(fn -> Server.call(username, {:await, id, 60_000}, 65_000) end)
+    wait_until(fn -> length(held.()) == 2 || nil end)
+    assert watched.() == 2
+
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    wait_until(fn -> (length(held.()) == 1 and watched.() == 1) || nil end)
+
+    :ok = Sandbox.decide(username, id, :allow_once)
+    assert {0, "Made" <> _} = wait_until(fn -> answer_wait(username, id) end)
+    assert held.() == []
+    assert watched.() == 0
+  end
+
   test "mwt mcp speaks MCP on stdio, each message over the channel", context do
     messages = [
       ~s({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),

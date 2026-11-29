@@ -73,6 +73,13 @@ defmodule MWTClient.Sandbox.Agents.Agent do
   @callback firewall() :: firewall()
 
   @doc """
+  What it leaves in the folders it works in, which git in the VM ignores
+  in every repository, as git's excludes file writes a pattern (a leading
+  `/` for a folder's top): a slot it leaves one in stays clean.
+  """
+  @callback leaves() :: [String.t()]
+
+  @doc """
   What an older MWT put in Home for this agent and no longer does: each
   is removed while it still holds what MWT wrote there, never once you
   changed it. `{path, :command}` names a file that held MWT's command.

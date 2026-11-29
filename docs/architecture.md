@@ -508,9 +508,11 @@ the VM                           your machine                  a Git server
 - **Every agent MWT supports gets the same parts** (`Sandbox.Agents`):
   the instructions, in the file it loads every session, OptMem's rules
   among them while OptMem is on; `/handoff`, where Zed shows the agent's commands; MWT's
-  tools (`mwt mcp`); how `mwt` tells the agent and its thread apart; and
+  tools (`mwt mcp`); how `mwt` tells the agent and its thread apart;
   what it adds to the firewall's lists (its model's API trusted, its
-  login's files protected, where that login mints a credential).
+  login's files protected, where that login mints a credential); and
+  what it leaves in the folders it works in, which git in the VM ignores,
+  since MWT reads a slot's state with git.
   A module per agent (Claude Code, Codex, Antigravity) says how it takes
   each part, none optional, so no agent is the default and the others
   catch up: what is an agent's lives in its module, and the code that

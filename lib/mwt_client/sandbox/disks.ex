@@ -21,8 +21,7 @@ defmodule MWTClient.Sandbox.Disks do
   mounts them, so what is inside can be read only through the VM.
 
   Two tools of this machine do read them: `e2fsck`, when a disk is
-  reclaimed (`reclaim!/1`) or grown (`grow!/2`), and `resize2fs`, when it
-  grows. Root in the VM writes the disks byte for byte, so they parse a
+  reclaimed (`reclaim!/1`) or grown, and `resize2fs`, when it grows. Root in the VM writes the disks byte for byte, so they parse a
   file system the VM made, and e2fsprogs has had memory errors on crafted
   ones (CVE-2019-5188, CVE-2022-1304). So both run in a bubble
   (`check_words/3`): no network, no home, the system's folders read-only,
@@ -95,7 +94,8 @@ defmodule MWTClient.Sandbox.Disks do
 
   @doc """
   Makes the disks that don't exist yet, `sizes` GiB each, and grows any that
-  is smaller than its size now. Never shrinks one.
+  is smaller than its size now, or whose growing didn't finish. Never
+  shrinks one.
   """
   @spec ensure!(paths(), sizes()) :: :ok
   def ensure!(paths, sizes) do
@@ -109,12 +109,21 @@ defmodule MWTClient.Sandbox.Disks do
       case File.stat(path) do
         {:error, :enoent} -> make!(path, wanted)
         {:ok, %File.Stat{size: size}} when size < wanted -> grow!(path, wanted)
-        {:ok, _big_enough} -> :ok
+        {:ok, %File.Stat{size: size}} -> if growing?(path), do: grow!(path, size), else: :ok
       end
     end
 
     :ok
   end
+
+  @doc """
+  The file that says a disk's growing hasn't finished: there from before
+  its file grows until its file system fills it.
+  """
+  @spec growing_path(Path.t()) :: Path.t()
+  def growing_path(path), do: path <> ".growing"
+
+  defp growing?(path), do: File.exists?(growing_path(path))
 
   @doc "Replaces a disk with an empty one of the same size."
   @spec empty!(Path.t()) :: :ok
@@ -205,8 +214,10 @@ defmodule MWTClient.Sandbox.Disks do
   @spec snapshot?(paths(), Snapshot.t()) :: boolean()
   def snapshot?(paths, %Snapshot{id: id}), do: File.regular?(snapshot_path(paths, id))
 
-  # A sparse file, then a file system in it, owned by root as the VM sees it.
+  # A sparse file, then a file system in it, owned by root as the VM sees
+  # it, filling it: nothing of an older disk's growing is left to finish.
   defp make!(path, bytes) do
+    File.rm(growing_path(path))
     run!("truncate", ["--size=#{bytes}", path])
     run!(tool!("mkfs.ext4"), ["-q", "-F", "-E", "root_owner=0:0", "-L", label(path), path])
     File.chmod!(path, 0o600)
@@ -214,12 +225,14 @@ defmodule MWTClient.Sandbox.Disks do
   end
 
   # `resize2fs` wants the file system checked first, and the check comes
-  # before the file grows: `ensure!/2` tells a disk to grow by its file's
-  # size, so a check that fails leaves the file as it was, and the next
-  # start tries again, failing with why, rather than finding the file big
-  # enough and the file system never grown. Then the file, then the file
-  # system into the new room. A `resize2fs` that fails, or MWT stopping
-  # between the two, still leaves a file bigger than its file system.
+  # before the file grows: a check that fails leaves the file as it was,
+  # and the next start tries again, failing with why. Then the file, then
+  # the file system into the new room. `ensure!/2` tells a disk to grow by
+  # its file's size, so between the two, a file bigger than its file
+  # system would look grown: `growing_path/1` says otherwise, from before
+  # the file grows until `resize2fs` is done, and the next start finishes
+  # what a `resize2fs` that failed, or MWT stopping, left, the file as it
+  # is (`resize2fs` on a file system that fills it changes nothing).
   defp grow!(path, bytes) do
     case checked("e2fsck", ["-f", "-p"], path) do
       # 0 is clean, 1 is "errors corrected": both leave a sound file system.
@@ -227,10 +240,11 @@ defmodule MWTClient.Sandbox.Disks do
       {output, status} -> raise "checking #{path} failed (#{status}): #{String.trim(output)}"
     end
 
+    File.write!(growing_path(path), "")
     run!("truncate", ["--size=#{bytes}", path])
 
     case checked("resize2fs", [], path) do
-      {_, 0} -> :ok
+      {_, 0} -> File.rm!(growing_path(path))
       {output, status} -> raise "resize2fs failed (#{status}): #{String.trim(output)}"
     end
   end

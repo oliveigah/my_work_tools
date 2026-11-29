@@ -53,7 +53,7 @@ defmodule MWTClient.Sandbox.Explain do
 
   @recent 50
 
-  @failed ~w(refused blocked violation denied timed_out)a
+  @failed ~w(refused blocked violation read_failed denied timed_out)a
 
   @doc """
   How a request to `url` would be decided now, carrying the credential
@@ -77,8 +77,9 @@ defmodule MWTClient.Sandbox.Explain do
 
   @doc """
   The last decisions on the VM's uses, newest first, at most #{@recent}:
-  refused, blocked, denied, timed out, and the cards still waiting, each
-  with its id for `mwt why ID`. Only those since `since` (the VM's start),
+  refused, blocked, failed for MWT reading them (a client that refused
+  MWT's certificate), denied, timed out, and the cards still waiting,
+  each with its id for `mwt why ID`. Only those since `since` (the VM's start),
   when given.
   """
   @spec recent([Event.t()], [Approval.t()], [Grant.t()], DateTime.t() | nil) :: String.t()
@@ -138,6 +139,15 @@ defmodule MWTClient.Sandbox.Explain do
 
   def decision(%Approval{} = approval, _world),
     do: {:ok, "#{approval.id}: #{Shown.text(approval.title || "")}, #{status_words(approval)}."}
+
+  # Nothing decided it: TLS failed before MWT read a request, and what
+  # failed is in its line. A dry run would only say what a request is
+  # let do.
+  def decision(%Event{outcome: :read_failed} = event, _world),
+    do:
+      {:ok,
+       "#{event.id}: #{outcome_words(:read_failed)}, at #{time(event.at)}.\n" <>
+         Shown.text(event.summary || "")}
 
   def decision(%Event{host: host} = event, world) when is_binary(host) do
     case recorded(event) do
@@ -732,6 +742,12 @@ defmodule MWTClient.Sandbox.Explain do
   defp outcome_words(:refused), do: "refused"
   defp outcome_words(:blocked), do: "blocked"
   defp outcome_words(:violation), do: "refused (sent where it doesn't go)"
+
+  defp outcome_words(:read_failed),
+    do:
+      "TLS failed, MWT reading it (the client refused MWT's certificate, or the host's): " <>
+        "the user can set Don't read on its line in the activity log"
+
   defp outcome_words(:denied), do: "denied by the user"
   defp outcome_words(:timed_out), do: "timed out, nobody decided"
   defp outcome_words(other), do: to_string(other)

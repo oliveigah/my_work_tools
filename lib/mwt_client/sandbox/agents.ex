@@ -22,6 +22,8 @@ defmodule MWTClient.Sandbox.Agents do
     * `:firewall` - what it adds to the firewall's lists: its model's API,
       trusted; its login's files, protected; where that login mints a new
       credential (`firewall/1`, which `MWTClient.Sandbox.Firewall` reads);
+    * `:leaves` - what it leaves in the folders it works in, which git in
+      the VM ignores, so a slot it worked in stays clean;
     * `:retired` - what an older MWT put there for it, and no longer does.
 
   What the VM gives every program, any agent's alike, isn't a part: the
@@ -39,7 +41,7 @@ defmodule MWTClient.Sandbox.Agents do
   alias MWTClient.Sandbox.Agents.{Antigravity, Claude, Codex}
 
   @agents [Claude, Codex, Antigravity]
-  @parts [:instructions, :handoff, :tools, :identity, :firewall, :retired]
+  @parts [:instructions, :handoff, :tools, :identity, :firewall, :leaves, :retired]
 
   @doc "The agents MWT supports, each a module of `MWTClient.Sandbox.Agents.Agent`."
   @spec all() :: [module()]
@@ -83,7 +85,9 @@ defmodule MWTClient.Sandbox.Agents do
     * `copy SOURCE FILE` - SOURCE, put back as MWT has it;
     * `retire FILE SOURCE` - FILE removed while it holds SOURCE;
     * `mcp-toml FILE`, `mcp-json FILE`, `mcp-claude` - `mwt mcp` as the
-      server `mwt`, in a TOML or JSON file, or through Claude Code's command.
+      server `mwt`, in a TOML or JSON file, or through Claude Code's command;
+    * `ignore PATTERN` - PATTERN in git's excludes file, in a block of
+      every agent's, put back whole.
 
       iex> MWTClient.Sandbox.Agents.manifest() =~ "block\\t.codex/AGENTS.md\\n"
       true
@@ -97,7 +101,9 @@ defmodule MWTClient.Sandbox.Agents do
           ["block", agent.instructions()],
           handoff_step(agent.handoff()),
           tools_step(agent.tools())
-        ] ++ Enum.map(agent.retired(), &retired_step/1)
+        ] ++
+          Enum.map(agent.leaves(), &["ignore", &1]) ++
+          Enum.map(agent.retired(), &retired_step/1)
 
       Enum.map_join(lines, "", &(Enum.join(&1, "\t") <> "\n"))
     end)

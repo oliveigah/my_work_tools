@@ -591,6 +591,9 @@ defmodule MWTClient.Sandbox.Server.State do
       # handoff id => how many times it had been handed off when notified
       notified_handoffs: %{},
       waiters: %{},
+      # The monitors of the callers held in `waiters`, ref => {approval id,
+      # pid} (`MWTClient.Sandbox.Server.Approvals.add_waiter/3`).
+      waiter_monitors: %{},
       minted: %{},
       # The ID tokens mints printed beside their values, by the same key,
       # kept as long (`MWTClient.Sandbox.Server.Values.minted/2`).

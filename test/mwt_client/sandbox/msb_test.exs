@@ -266,6 +266,25 @@ printf '%s\n' "$@" > "$MSB_HOME/memory-args"
     assert output == "home=#{Msb.home(@user)} path=#{msb} args=ssh serve mwt-abc --stdio\n"
   end
 
+  # Your key goes into msb's own list, in its store: Setup asks for it
+  # before there is a VM to run.
+  test "the launcher lets your key in while the VM is stopped", %{dir: dir} do
+    msb = fake_runtime(dir)
+    assert Msb.write_launcher(@user) == :ok
+
+    assert {output, 0} =
+             System.cmd(Msb.launcher(@user), ["ssh", "authorize", "--stdin"],
+               stderr_to_stdout: true
+             )
+
+    assert output == "home=#{Msb.home(@user)} path=#{msb} args=ssh authorize --stdin\n"
+
+    for words <- [["ssh"], ["ssh", "serve", "mwt-abc", "--stdio"], ["ssh", "--", "authorize"]] do
+      assert {output, 1} = System.cmd(Msb.launcher(@user), words, stderr_to_stdout: true)
+      assert output =~ "isn't running"
+    end
+  end
+
   test "the launcher won't start, stop or change the VM, running or not", %{dir: dir} do
     fake_runtime(dir)
     assert Msb.write_launcher(@user) == :ok

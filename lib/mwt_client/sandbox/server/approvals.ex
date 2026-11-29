@@ -130,14 +130,63 @@ defmodule MWTClient.Sandbox.Server.Approvals do
 
   @doc """
   Holds one more caller on an approval, to be answered when it is decided.
+  Its process is watched: one that ends before the approval is decided no
+  longer takes a place among those held (`waiter_down/2`).
   """
-  def add_waiter(state, approval_id, waiter),
-    do:
-      Map.update!(
-        state,
-        :waiters,
-        &Map.update(&1, approval_id, [waiter], fn list -> list ++ [waiter] end)
-      )
+  def add_waiter(state, approval_id, {{pid, _tag}, _held} = waiter) do
+    ref = Process.monitor(pid)
+
+    %{
+      state
+      | waiters: Map.update(state.waiters, approval_id, [waiter], &(&1 ++ [waiter])),
+        waiter_monitors: Map.put(state.waiter_monitors, ref, {approval_id, pid})
+    }
+  end
+
+  @doc """
+  Stops watching the processes of `waiters`, answered or let go from the
+  approval `approval_id`: a monitor each.
+  """
+  def unwatch(state, approval_id, waiters) do
+    monitors =
+      Enum.reduce(waiters, state.waiter_monitors, fn {{pid, _tag}, _held}, monitors ->
+        case Enum.find(monitors, fn {_ref, held} -> held == {approval_id, pid} end) do
+          {ref, _held} ->
+            Process.demonitor(ref, [:flush])
+            Map.delete(monitors, ref)
+
+          nil ->
+            monitors
+        end
+      end)
+
+    %{state | waiter_monitors: monitors}
+  end
+
+  @doc """
+  A held caller's process ended (`add_waiter/3`'s monitor `ref`): its
+  waits on the approval go, and nothing answers them. Others' monitor
+  refs leave the state as it is.
+  """
+  def waiter_down(state, ref) do
+    case Map.pop(state.waiter_monitors, ref) do
+      {{approval_id, pid}, monitors} ->
+        left =
+          state.waiters
+          |> Map.get(approval_id, [])
+          |> Enum.reject(&match?({{^pid, _tag}, _held}, &1))
+
+        waiters =
+          if left == [],
+            do: Map.delete(state.waiters, approval_id),
+            else: Map.put(state.waiters, approval_id, left)
+
+        %{state | waiters: waiters, waiter_monitors: monitors}
+
+      {nil, _monitors} ->
+        state
+    end
+  end
 
   @doc """
   Which decisions fit which approval: activations are answered by turning
@@ -577,7 +626,7 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   """
   def answer_waiters(state, approval, outcome) do
     {waiters, all} = Map.pop(state.waiters, approval.id, [])
-    state = %{state | waiters: all}
+    state = unwatch(%{state | waiters: all}, approval.id, waiters)
     grant = Enum.find(state.grants, &(&1.id == approval.grant_id))
     settled = Enum.find(state.approvals, &(&1.id == approval.id)) || approval
 

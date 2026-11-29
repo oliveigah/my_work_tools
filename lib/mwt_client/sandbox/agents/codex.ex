@@ -49,5 +49,8 @@ defmodule MWTClient.Sandbox.Agents.Codex do
     }
 
   @impl true
+  def leaves, do: []
+
+  @impl true
   def retired, do: [{".codex/prompts/handoff.md", :command}]
 end

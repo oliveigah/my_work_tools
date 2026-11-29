@@ -193,9 +193,10 @@ defmodule MWTClient.Sandbox.Msb do
     * the launcher (`launcher/1`), for Zed's SSH config and for you. It only
       looks at the VM and goes into it. msb boots a stopped VM by itself on
       `exec` and `ssh`, so those are refused while the VM isn't running (the
-      relay holds `relay.lock` while it is), and what starts, stops or
-      changes the VM is refused always: MWT does that. Then it runs the
-      confined msb;
+      relay holds `relay.lock` while it is), but `ssh authorize`, which only
+      adds your key to msb's own list, in its store: Setup asks it before
+      any VM may run. What starts, stops or changes the VM is refused
+      always: MWT does that. Then it runs the confined msb;
     * the confined msb (`confined/1`), which runs msb in a bubble of its
       own. It has the VM's microsandbox store (whose records a VM that broke
       out of its own bubble could have rewritten) and MWT's runtime, and
@@ -225,14 +226,21 @@ defmodule MWTClient.Sandbox.Msb do
     #!/bin/sh
     # Written by MWT on start: MWT's own msb, for this identity's VM.
     lock=#{shell_quote(Sockets.path(username, "relay.lock"))}
+    running() {
+      if [ ! -e "$lock" ] || flock --nonblock "$lock" true 2>/dev/null; then
+        echo "MWT's VM isn't running. Start it in MWT." >&2
+        exit 1
+      fi
+    }
     case "${1:-}" in
       ls|list|status|ps|inspect|metrics|logs|df|ping|jobs|help|--help|-h|--version|-V)
         ;;
-      exec|ssh|cp|copy|attach|signal|kill|eof|touch)
-        if [ ! -e "$lock" ] || flock --nonblock "$lock" true 2>/dev/null; then
-          echo "MWT's VM isn't running. Start it in MWT." >&2
-          exit 1
-        fi
+      ssh)
+        # A key into msb's own list, in its store, needs no VM.
+        [ "${2:-}" = authorize ] || running
+        ;;
+      exec|cp|copy|attach|signal|kill|eof|touch)
+        running
         ;;
       *)
         echo "MWT starts, stops and changes its VM itself: msb ${1:-} isn't available here." >&2

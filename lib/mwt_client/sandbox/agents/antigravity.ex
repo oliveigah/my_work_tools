@@ -18,7 +18,9 @@ defmodule MWTClient.Sandbox.Agents.Antigravity do
       trusted, only those names: the rest of googleapis.com is anyone's
       storage. Its login, in `~/.gemini/oauth_creds.json` and
       `~/.gemini/antigravity-acp/acp_token.json`, is protected. Google's
-      token exchange is a credential endpoint already, for every grant.
+      token exchange is a credential endpoint already, for every grant;
+    * leaves: `skills/system/run-workflow/`, which its ACP server puts at
+      the top of the folder Zed opened it in.
   """
   @behaviour MWTClient.Sandbox.Agents.Agent
 
@@ -52,6 +54,9 @@ defmodule MWTClient.Sandbox.Agents.Antigravity do
       trusted: ~w(cloudcode-pa.googleapis.com daily-cloudcode-pa.googleapis.com),
       protected: [".gemini/oauth_creds.json", ".gemini/antigravity-acp/acp_token.json"]
     }
+
+  @impl true
+  def leaves, do: ["/skills/system/run-workflow/"]
 
   @impl true
   def retired, do: []

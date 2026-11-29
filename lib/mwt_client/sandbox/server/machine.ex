@@ -114,8 +114,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
                  # anonymity until the next start.
                  _cleared <- clear_legacy_env(username, name, grants),
                  {:ok, _} <- MemoryControl.prepare(username, name, memory_gib),
-                 {:ok, output} <- Bubble.start(bubble, Commands.start(name), 120),
-                 {:ok, _} <- Bubble.resize_memory(username, memory_gib * 1024) do
+                 {:ok, output} <- Bubble.start(bubble, Commands.start(name), 120) do
               {:ok, output, boot(job)}
             end
           end
@@ -352,8 +351,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
         if job.options.cache == :clear, do: Disks.empty!(job.folders.cache)
 
         with :ok <- prepare(job.folders, job.sizes, job.bubble),
-             {:ok, output} <- Bubble.start(job.bubble, job.args, 300),
-             {:ok, _} <- Bubble.resize_memory(job.username, job.bubble.memory_gib * 1024) do
+             {:ok, output} <- Bubble.start(job.bubble, job.args, 300) do
           {{:ok, output}, boot(job.boot)}
         else
           error -> {error, nil}
@@ -409,17 +407,22 @@ defmodule MWTClient.Sandbox.Server.Machine do
       inbox: State.inbox_dir(state),
       dir: state.dir,
       optmem: state.folders.optmem,
+      memory_gib: state.settings.memory_gib,
       seed?: seed?
     }
   end
 
-  # After every boot, in the VM, before anything there reads them: MWT's
-  # files at /mnt/mwt, the memory a VM made before 2026-11-16 kept here, a
-  # copy of yours when you asked for one; then the boot script, which copies
-  # for itself what MWT has for it (the agents' instructions, the memo
-  # tool). A VM whose image can't run the script still runs; the same text
-  # is at /mnt/mwt/AGENTS.md. What went wrong is in the result, for the page.
+  # After every boot, in the VM: its RAM let grow to what the settings say
+  # (it boots with `MemoryControl.minimum/1`); then, before anything there
+  # reads them, MWT's files at /mnt/mwt, the memory a VM made before
+  # 2026-11-16 kept here, a copy of yours when you asked for one; then the
+  # boot script, which copies for itself what MWT has for it (the agents'
+  # instructions, the memo tool). A VM whose RAM didn't grow, or whose image
+  # can't run the script, still runs and gets the rest; the same text is at
+  # /mnt/mwt/AGENTS.md. What went wrong is in the result, for the page.
   defp boot(job) do
+    resized = Bubble.resize_memory(job.username, job.memory_gib * 1024)
+
     inbox =
       Inbox.record(job.inbox, job.record.id)
       |> Inbox.into_vm(job.username, job.name, job.dir, fresh: true)
@@ -431,17 +434,10 @@ defmodule MWTClient.Sandbox.Server.Machine do
     created = if job.record.created_at, do: DateTime.to_iso8601(job.record.created_at), else: ""
     args = [job.record.id, created, job.record.image || "", job.name]
 
-    case Msb.run(job.username, Commands.exec(job.name, ["/mnt/mwt/bin/mwt-boot" | args]), 60) do
-      {:ok, _output} ->
-        :ok
+    script =
+      Msb.run(job.username, Commands.exec(job.name, ["/mnt/mwt/bin/mwt-boot" | args]), 60)
 
-      {:error, message} ->
-        Logger.warning("the VM's boot script failed: #{String.slice(message, 0, 300)}",
-          system: :sandbox
-        )
-    end
-
-    %{inbox: inbox, moved: moved, seed: seed}
+    %{resized: resized, inbox: inbox, moved: moved, seed: seed, script: script}
   end
 
   # What a boot did, into the state: the copy of /mnt/mwt the sync goes on
@@ -468,10 +464,12 @@ defmodule MWTClient.Sandbox.Server.Machine do
 
     errors =
       [
+        resize_error(booted.resized),
         booted.inbox.status.error &&
           "MWT's files couldn't be put in the VM at /mnt/mwt: " <> booted.inbox.status.error,
         match?({:error, _}, booted.moved) && elem(booted.moved, 1),
-        match?({:error, _}, booted.seed) && elem(booted.seed, 1)
+        match?({:error, _}, booted.seed) && elem(booted.seed, 1),
+        script_error(booted.script)
       ]
       |> Enum.filter(&is_binary/1)
 
@@ -481,6 +479,20 @@ defmodule MWTClient.Sandbox.Server.Machine do
       do: state,
       else: State.change(state, :vm, &%{&1.vm | error: Enum.join(errors, " ")})
   end
+
+  # It booted with less (`MemoryControl.minimum/1`); the monitor may still
+  # grow it later, as it does when the VM needs more.
+  defp resize_error({:error, message}),
+    do: "Growing the VM's RAM to what the settings give it failed, so it has less: " <> message
+
+  defp resize_error(_resized), do: nil
+
+  # Its lines `mwt-boot: ...` say each step it couldn't take; it takes the
+  # others still, unless msb's deadline cut it short.
+  defp script_error({:error, message}),
+    do: "The VM's boot script failed: " <> String.slice(message, 0, 2_000)
+
+  defp script_error(_ran), do: nil
 
   # Each VM's image is checked once, after its first start
   # (`MWTClient.Sandbox.ImageCheck`), in a task of its own: the VM is in use

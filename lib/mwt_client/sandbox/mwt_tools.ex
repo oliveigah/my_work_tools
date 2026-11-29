@@ -19,7 +19,8 @@ defmodule MWTClient.Sandbox.MwtTools do
   limit of 60 for a tool call. Then the agent hears it is still waiting,
   with the ask's id: allowed later, the change is still made here, as it
   was sent (and refused if the item changed meanwhile), and `mwt wait ID`
-  tells the agent how it went.
+  tells the agent how it went. It is made once for the ask, however many
+  of its retries stopped waiting too.
   """
 
   alias MWTClient.MCP.Caller
@@ -146,10 +147,8 @@ defmodule MWTClient.Sandbox.MwtTools do
   def ask(username, %{apply: apply} = use) when is_function(apply, 1) do
     case Server.call(username, {:tool, Map.delete(use, :apply)}) do
       {:ask, id} ->
-        # Only the first: a retry joined its card, which counts it.
-        with {:pending, %Approval{retries: 0}} <- Server.call(username, {:await, id, 0}),
-             do: later(username, id, fn -> apply.(id) end)
-
+        # A retry joined its card, and makes nothing of its own.
+        later(username, id, fn -> apply.(id) end)
         {:ask, id}
 
       :ok ->
@@ -164,23 +163,27 @@ defmodule MWTClient.Sandbox.MwtTools do
   end
 
   # Allowed after the agent stopped waiting: made here, as it was sent, and
-  # how it went kept on the ask for `mwt wait`.
+  # how it went kept on the ask for `mwt wait`. Once for the ask: the first
+  # call that stopped waiting claims it (`Approval` `later`), and a retry
+  # that stopped waiting too makes nothing of its own.
   defp later(username, id, apply) do
-    Task.Supervisor.start_child(MWTClient.Sandbox.TaskSupervisor, fn ->
-      ms = @hold_seconds * 1000
+    with :ok <- Server.call(username, {:apply_later, id}) do
+      Task.Supervisor.start_child(MWTClient.Sandbox.TaskSupervisor, fn ->
+        ms = @hold_seconds * 1000
 
-      try do
-        case Server.call(username, {:await, id, ms}, ms + 5_000) do
-          {:ok, %Approval{status: :allowed}, _grant} ->
-            Server.cast(username, {:tool_applied, id, outcome(apply.())})
+        try do
+          case Server.call(username, {:await, id, ms}, ms + 5_000) do
+            {:ok, %Approval{status: :allowed}, _grant} ->
+              Server.cast(username, {:tool_applied, id, outcome(apply.())})
 
-          _declined_or_gone ->
-            :ok
+            _declined_or_gone ->
+              :ok
+          end
+        catch
+          :exit, _locked -> :ok
         end
-      catch
-        :exit, _locked -> :ok
-      end
-    end)
+      end)
+    end
   end
 
   defp outcome({:ok, %{"isError" => false, "structuredContent" => data}}),

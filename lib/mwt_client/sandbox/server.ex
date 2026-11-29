@@ -1426,6 +1426,18 @@ defmodule MWTClient.Sandbox.Server do
     {:reply, reply, state}
   end
 
+  # A call of MWT's tools that stopped waiting claims its card's change,
+  # made once allowed (`MwtTools`): the first does, and no other call of it.
+  defp answer({:apply_later, approval_id}, _from, state) do
+    case Enum.find(state.approvals, &(&1.id == approval_id)) do
+      %Approval{later: false} = approval ->
+        {:reply, :ok, State.replace_approval(state, %{approval | later: true})}
+
+      _claimed_or_gone ->
+        {:reply, :claimed, state}
+    end
+  end
+
   defp answer({:await, approval_id, ms}, from, state) do
     case Enum.find(state.approvals, &(&1.id == approval_id)) do
       nil ->
@@ -2347,7 +2359,7 @@ defmodule MWTClient.Sandbox.Server do
         do: Map.delete(state.waiters, approval_id),
         else: Map.put(state.waiters, approval_id, others)
 
-    {:noreply, %{state | waiters: waiters}}
+    {:noreply, Approvals.unwatch(%{state | waiters: waiters}, approval_id, mine)}
   end
 
   defp info(:flush, state) do
@@ -2421,6 +2433,11 @@ defmodule MWTClient.Sandbox.Server do
     exchange = unfinished && Map.put(unfinished, :note, @call_ended)
     {:noreply, request_ended(state, id, ms, exchange)}
   end
+
+  # A caller held on an approval ended before it was answered.
+  defp info({:DOWN, ref, :process, _pid, _reason}, state)
+       when is_map_key(state.waiter_monitors, ref),
+       do: {:noreply, Approvals.waiter_down(state, ref)}
 
   # A completion can have removed its monitor while DOWN was already queued.
   defp info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}

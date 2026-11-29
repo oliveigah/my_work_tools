@@ -37,8 +37,9 @@ defmodule MWTClient.Sandbox.InstructionsTest do
 
       boot = fn args ->
         # POSIX sh, as in an image without bash. XDG_CONFIG_HOME is unset so
-        # Zed's settings go under the test's home, not this machine's config
-        # folder (GitHub's runners set it).
+        # Zed's settings and git's excludes go under the test's home, not
+        # this machine's config folder (GitHub's runners set it), and so is
+        # GIT_CONFIG_GLOBAL, which would name your git config.
         System.cmd(
           "sh",
           [Path.join([:code.priv_dir(:mwt_client), "sandbox", "mwt-boot"]) | args],
@@ -47,13 +48,15 @@ defmodule MWTClient.Sandbox.InstructionsTest do
             {"HOME", home},
             {"MWT_ETC", etc},
             {"MWT_CACHE", cache},
-            {"XDG_CONFIG_HOME", nil}
+            {"XDG_CONFIG_HOME", nil},
+            {"GIT_CONFIG_GLOBAL", nil}
           ],
           stderr_to_stdout: true
         )
       end
 
       %{
+        base: base,
         inbox: inbox,
         home: home,
         etc: etc,
@@ -331,6 +334,46 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       assert File.read!(file) == Instructions.put_block("", "changed") <> "\nmy own notes\n"
       # The script and `put_block/2` agree on where the block goes.
       assert File.read!(file) == Instructions.put_block(File.read!(file), "changed")
+    end
+
+    test "git ignores what agents leave at a slot's top, beside your own patterns, every boot",
+         %{home: home, base: base, boot: boot} do
+      excludes = Path.join(home, ".config/git/ignore")
+      File.mkdir_p!(Path.dirname(excludes))
+      File.write!(excludes, "*.log\n")
+
+      assert {"", 0} = boot.()
+      assert {"", 0} = boot.()
+
+      text = File.read!(excludes)
+      assert length(String.split(text, "# mwt:begin")) == 2
+      assert text =~ "*.log\n"
+      for agent <- Agents.all(), pattern <- agent.leaves(), do: assert(text =~ "\n#{pattern}\n")
+
+      # A slot as Antigravity leaves it is clean; the same folder deeper
+      # down, a project's own, isn't ignored.
+      repo = Path.join(base, "repo")
+
+      git =
+        &System.cmd("git", ["-C", repo | &1], env: [{"HOME", home}, {"GIT_CONFIG_GLOBAL", nil}])
+
+      File.mkdir_p!(repo)
+      {_, 0} = git.(["-c", "init.defaultBranch=main", "init", "-q"])
+      File.mkdir_p!(Path.join(repo, "skills/system/run-workflow"))
+      File.write!(Path.join(repo, "skills/system/run-workflow/SKILL.md"), "x")
+      assert {"", 0} = git.(["status", "--porcelain"])
+
+      File.mkdir_p!(Path.join(repo, "app/skills/system/run-workflow"))
+      File.write!(Path.join(repo, "app/skills/system/run-workflow/SKILL.md"), "x")
+      assert {"?? app/\n", 0} = git.(["status", "--porcelain"])
+    end
+
+    test "the excludes file git is told to use gets the block", %{home: home, boot: boot} do
+      File.write!(Path.join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/.my-ignore\n")
+
+      assert {"", 0} = boot.()
+      assert File.read!(Path.join(home, ".my-ignore")) =~ "# mwt:begin"
+      refute File.exists?(Path.join(home, ".config/git/ignore"))
     end
 
     test "the memo tool is copied into the VM's memory folder, which gets a memory", %{

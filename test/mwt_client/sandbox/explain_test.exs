@@ -238,6 +238,32 @@ defmodule MWTClient.Sandbox.ExplainTest do
     test "says when there is nothing" do
       assert Explain.recent([], [], []) =~ "Nothing refused"
     end
+
+    # A client with a CA of its own, or a pinned certificate: only the user
+    # can let it through, unread.
+    test "lists TLS that failed for MWT reading it, with what the user can do" do
+      failed = %Event{
+        id: "event-9",
+        at: @later,
+        outcome: :read_failed,
+        host: "pinned.example",
+        port: 443,
+        summary: "pinned.example: the client refused MWT's certificate · nothing went out"
+      }
+
+      text = Explain.recent([failed], [], [], @now)
+      assert text =~ "event-9"
+      assert text =~ "TLS failed, MWT reading it"
+      assert text =~ "Don't read"
+      assert text =~ "pinned.example"
+
+      # By its id: what failed, not a dry run of what a request may do.
+      world = %{snapshot: MWTClient.Sandbox.Policy.snapshot([]), isolated: false, now: @now}
+      assert {:ok, why} = Explain.decision(failed, world)
+      assert why =~ "event-9: TLS failed, MWT reading it"
+      assert why =~ "the client refused MWT's certificate"
+      refute why =~ "dry run"
+    end
   end
 
   describe "a refusal, in words" do

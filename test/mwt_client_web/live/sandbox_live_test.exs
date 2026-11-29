@@ -220,6 +220,30 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(view, "#setup-start[disabled]")
   end
 
+  test "setup shows the build as it goes, and why it failed", %{conn: conn, username: username} do
+    server = MWTClient.Vault.Store.whereis(Server, username)
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/setup")
+    refute has_element?(view, "#setup-image-log")
+
+    # The log is newest first, as the build's lines come.
+    :sys.replace_state(server, fn state ->
+      %{
+        state
+        | image: %{
+            state.image
+            | error: "The build failed (exit 125). See the log.",
+              log: ["Error: no space left on device", "STEP 3/9: RUN apt-get update"]
+          }
+      }
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/setup")
+    assert has_element?(view, "#setup-image-error", "The build failed (exit 125)")
+    assert has_element?(view, "#setup-image-log-tail", "no space left on device")
+    assert has_element?(view, "#setup-image-log a[href='/tools/sandbox/settings?tab=build']")
+    assert has_element?(view, "#setup-build:not([disabled])")
+  end
+
   test "the overview shows which VM MWT runs, as `mwt vm` names it", %{
     conn: conn,
     username: username

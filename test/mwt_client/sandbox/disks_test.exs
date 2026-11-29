@@ -146,6 +146,25 @@ defmodule MWTClient.Sandbox.DisksTest do
     assert blocks(paths.home) == @gib
   end
 
+  # MWT stopped after the file grew and before resize2fs, or resize2fs
+  # failed: the file is as big as wanted, its file system isn't.
+  test "a disk whose growing didn't finish is grown at the next start", %{paths: paths} do
+    :ok = Disks.ensure!(paths, @sizes)
+    File.write!(Disks.growing_path(paths.home), "")
+    {_, 0} = System.cmd("truncate", ["--size=#{2 * @gib}", paths.home])
+    assert blocks(paths.home) == @gib
+
+    :ok = Disks.ensure!(paths, %{@sizes | home: 2})
+
+    assert blocks(paths.home) == 2 * @gib
+    refute File.exists?(Disks.growing_path(paths.home))
+
+    # Grown whole, it says so no more.
+    :ok = Disks.ensure!(paths, %{@sizes | home: 4})
+    assert blocks(paths.home) == 4 * @gib
+    refute File.exists?(Disks.growing_path(paths.home))
+  end
+
   test "Home is copied whole, put back, and emptied", %{paths: paths} do
     :ok = Disks.ensure!(paths, @sizes)
     # Stands in for what the VM wrote: bytes past the file system's start.
