@@ -93,18 +93,23 @@ defmodule MWTClient.Sandbox.Server.Tools do
     end
   end
 
-  @doc "Keeps how a change allowed after the agent stopped waiting went, for `mwt wait`."
-  def applied(state, approval_id, outcome) do
+  @doc """
+  Keeps how a change allowed after the agent stopped waiting went, for
+  `mwt wait`, and logs it. An outcome may bring details of its own, which
+  the event shows after the approval's (`MWTClient.Sandbox.EventDetails`).
+  """
+  def applied(state, approval_id, {how, text}), do: applied(state, approval_id, {how, text, []})
+
+  def applied(state, approval_id, {how, text, details}) do
     case Enum.find(state.approvals, &(&1.id == approval_id)) do
       nil ->
         state
 
       approval ->
-        {how, text} = outcome
         grant = Enum.find(state.grants, &(&1.id == approval.grant_id))
 
         state
-        |> State.replace_approval(%{approval | applied: outcome})
+        |> State.replace_approval(%{approval | applied: {how, text}})
         |> State.log(
           Map.merge(
             event(
@@ -115,7 +120,7 @@ defmodule MWTClient.Sandbox.Server.Tools do
             Map.put(
               Event.asked_by(approval.agent, approval.thread),
               :details,
-              Approval.details(approval)
+              Approval.details(approval) ++ details
             )
           )
         )

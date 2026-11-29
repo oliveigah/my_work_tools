@@ -28,14 +28,20 @@ defmodule MWTClient.Sandbox.Browser.Callback do
   @request_timeout 10_000
   @max_target 8_192
 
-  @type result :: {:delivered, pos_integer()} | {:error, String.t()} | :timeout
+  @typedoc """
+  How it ended: a request came, with its target (path and query), and
+  what came of passing it on; or none came in time.
+  """
+  @type result ::
+          {:came, String.t(), {:delivered, pos_integer()} | {:error, String.t()}} | :timeout
 
   @doc """
   Starts listening. Options: `:port`, `:host` (as the redirect names it:
   `127.0.0.1`, `localhost` or `::1`), `:deliver` (called with the
   request's target, returns `{:ok, status}` or `{:error, message}`),
-  `:owner` (told `{:browser_callback, id, result}` when it ends) and `:id`,
-  and for tests `:timeout`.
+  `:owner` (told `{:browser_callback, id, result}` when it ends, with the
+  target it passed on, for the activity log) and `:id`, and for tests
+  `:timeout`.
   """
   @spec start(keyword()) :: {:ok, pid()} | {:error, String.t()}
   def start(opts) do
@@ -182,9 +188,9 @@ defmodule MWTClient.Sandbox.Browser.Callback do
     receive do
       {:request, from, :GET, target} ->
         if valid_target?(target) do
-          result = deliver(opts[:deliver], target)
-          send(from, {:page, page(result)})
-          result
+          passed = deliver(opts[:deliver], target)
+          send(from, {:page, page(passed)})
+          {:came, target, passed}
         else
           send(
             from,

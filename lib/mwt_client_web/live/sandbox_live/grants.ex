@@ -2053,7 +2053,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       <dd class="text-[11px] text-ink">
         Each open waits for you, always, and opens in your browser once you allow it. A login that comes back to
         <code class="font-mono">127.0.0.1:PORT</code>
-        finds MWT listening there for it, at most 10 minutes: MWT passes only the address your browser is sent to into the VM, never its cookies, and shows you its own page.
+        finds MWT listening there for it, at most 10 minutes: MWT passes only the address your browser is sent to into the VM, never its cookies, and shows you its own page. The activity log shows what it passed.
       </dd>
     </dl>
     """

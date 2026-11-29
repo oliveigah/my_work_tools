@@ -191,6 +191,9 @@ defmodule MWTClient.Sandbox.MwtTools do
 
   defp outcome({:done, text}), do: {:ok, text}
   defp outcome({:failed, text}), do: {:error, text}
+  # With details for the activity log (`MWTClient.Sandbox.Browser.opened/3`).
+  defp outcome({:done, text, details}), do: {:ok, text, details}
+  defp outcome({:failed, text, details}), do: {:error, text, details}
   defp outcome(_other), do: {:error, "It could not be made."}
 
   defp made(%{version: version}), do: "Made: it is version #{version} now."

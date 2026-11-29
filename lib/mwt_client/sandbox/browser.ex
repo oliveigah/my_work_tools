@@ -17,12 +17,17 @@ defmodule MWTClient.Sandbox.Browser do
   not this machine's: `MWTClient.Sandbox.Browser.Callback` takes the one
   request your browser makes to it here and passes it on.
 
+  What it passed into the VM, the activity log shows: the request's
+  path and query, as the program there got them (`opened/3`), the one
+  thing of your browser the VM receives.
+
   `open/2` hands the URL to `xdg-open`, in a session of its own, or to what
   a test puts in its place (`config :mwt_client, MWTClient.Sandbox.Browser,
   open: fun`, called with the identity and the URL).
   """
 
   alias MWTClient.Sandbox.Browser.Callback
+  alias MWTClient.Sandbox.EventDetails
 
   @max_bytes 8_192
 
@@ -177,9 +182,14 @@ defmodule MWTClient.Sandbox.Browser do
   (`MWTClient.Sandbox.MwtTools.ask/2`, ask `id`): opens the page, and for a
   login with a way back, listens for it first and waits until it came, as
   long as `MWTClient.Sandbox.Browser.Callback` listens, or until the vault
-  locks, which ends the listening too.
+  locks, which ends the listening too. Once a request came, what it says
+  comes with the details the activity log shows: the request MWT passed
+  into the VM.
   """
-  @spec opened(String.t(), t(), String.t()) :: {:done, String.t()} | {:failed, String.t()}
+  @spec opened(String.t(), t(), String.t()) ::
+          {:done, String.t()}
+          | {:failed, String.t()}
+          | {:done | :failed, String.t(), EventDetails.t()}
   def opened(username, %{callback: nil} = page, _id) do
     case open(username, page.url) do
       :ok -> {:done, "It opened in the user's browser."}
@@ -204,14 +214,15 @@ defmodule MWTClient.Sandbox.Browser do
       )
 
       receive do
-        {:browser_callback, ^id, {:delivered, status}} ->
+        {:browser_callback, ^id, {:came, target, {:delivered, status} = passed}} ->
           {:done,
            "It opened in the user's browser, and the sign-in came back to port #{port} here, " <>
-             "which answered #{status}."}
+             "which answered #{status}.", came_back(host, port, target, passed)}
 
-        {:browser_callback, ^id, {:error, message}} ->
+        {:browser_callback, ^id, {:came, target, {:error, message} = passed}} ->
           {:failed,
-           "It opened in the user's browser, but the sign-in didn't reach port #{port} here: #{message}"}
+           "It opened in the user's browser, but the sign-in didn't reach port #{port} here: #{message}",
+           came_back(host, port, target, passed)}
 
         {:browser_callback, ^id, :timeout} ->
           {:failed, "It opened in the user's browser, and no sign-in came back in 10 minutes."}
@@ -222,6 +233,27 @@ defmodule MWTClient.Sandbox.Browser do
     else
       {:error, message} -> {:failed, message}
     end
+  end
+
+  # What the activity log shows of a login's way back: the request MWT
+  # passed into the VM, whole, as the program there got it (the code a
+  # login comes back with is in it), and what that program answered.
+  defp came_back(host, port, target, passed) do
+    how =
+      case passed do
+        {:delivered, status} ->
+          {"Answered", "#{status}, by the program on port #{port} in the VM"}
+
+        {:error, message} ->
+          {"Not passed on", message}
+      end
+
+    [
+      EventDetails.section("What came back", [
+        {"Request", {:code, "GET " <> Callback.vm_url(host, port, target)}},
+        how
+      ])
+    ]
   end
 
   # The request the browser made, as the program in the VM gets it.

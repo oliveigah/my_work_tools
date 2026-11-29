@@ -111,7 +111,9 @@ defmodule MWTClient.Sandbox.BrowserTest do
 
       assert Req.Response.get_header(response, "set-cookie") == []
 
-      assert_receive {:browser_callback, :ask, {:delivered, 200}}
+      assert_receive {:browser_callback, :ask,
+                      {:came, "/?state=s1&code=4%2F0Ab", {:delivered, 200}}}
+
       assert_closed(port)
     end
 
@@ -152,7 +154,7 @@ defmodule MWTClient.Sandbox.BrowserTest do
       response = Req.get!("http://127.0.0.1:#{port}/?code=z", retry: false)
       assert response.status == 502
       assert response.body =~ "Nothing listens on port 1 in the VM any more."
-      assert_receive {:browser_callback, :ask, {:error, _}}
+      assert_receive {:browser_callback, :ask, {:came, "/?code=z", {:error, _}}}
 
       port = free_port()
       assert {:ok, _pid} = start(port, fn _target -> {:ok, 400} end)

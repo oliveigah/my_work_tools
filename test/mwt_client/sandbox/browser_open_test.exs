@@ -93,6 +93,42 @@ defmodule MWTClient.Sandbox.BrowserOpenTest do
 
     assert {text, 0} = until_settled(context, card.id, &(&1 =~ "came back"))
     assert text =~ "the sign-in came back to port #{port} here, which answered 200"
+
+    # The activity log shows what went into the VM: the request whole, as
+    # the program there got it, and what it answered.
+    assert %{details: details} = came_back_event(context.username, "came back to port")
+    assert %{rows: rows} = Enum.find(details, &(&1.title == "What came back"))
+    assert {"Request", {:code, "GET " <> ^vm_url}} = List.keyfind(rows, "Request", 0)
+
+    assert {"Answered", {:text, "200, by the program on port " <> _}} =
+             List.keyfind(rows, "Answered", 0)
+  end
+
+  test "a login's way back that didn't reach the VM still shows what MWT tried to pass on",
+       context do
+    port = free_port()
+    StandIns.put_guest(context.username, %{run: fn _words, _seconds, _max -> {:ok, "", 1} end})
+
+    redirect = URI.encode_www_form("http://localhost:#{port}/cb")
+
+    assert {_output, 0} =
+             mwt(context, ["open", "https://accounts.example/o/auth?redirect_uri=#{redirect}"])
+
+    card = open_card(context.username)
+    assert :ok = Sandbox.decide(context.username, card.id, :allow_once)
+    assert_receive {:opened, _url}
+
+    assert Req.get!("http://127.0.0.1:#{port}/cb?error=access_denied", retry: false).status == 502
+    assert {_text, 1} = until_settled(context, card.id, &(&1 =~ "didn't reach"))
+
+    assert %{details: details} = came_back_event(context.username, "didn't reach port")
+    assert %{rows: rows} = Enum.find(details, &(&1.title == "What came back"))
+
+    assert {"Request", {:code, "GET http://localhost:#{port}/cb?error=access_denied"}} ==
+             List.keyfind(rows, "Request", 0)
+
+    assert {"Not passed on", {:text, "Nothing listens on port #{port} in the VM any more."}} ==
+             List.keyfind(rows, "Not passed on", 0)
   end
 
   test "a page MWT doesn't open is refused before anything asks", context do
@@ -163,6 +199,16 @@ defmodule MWTClient.Sandbox.BrowserOpenTest do
       )
 
     {stdout, File.read!(err), status}
+  end
+
+  # The event that says how a login's way back went (its summary has
+  # `words`), opened as the activity log opens it.
+  defp came_back_event(username, words) do
+    event =
+      Enum.find(Sandbox.events(username), &(&1.summary =~ words)) ||
+        flunk("no event says #{words}")
+
+    Sandbox.event(username, event.id)
   end
 
   defp open_card(username),
