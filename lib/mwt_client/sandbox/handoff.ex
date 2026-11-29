@@ -334,7 +334,8 @@ defmodule MWTClient.Sandbox.Handoff do
   What a search of the handoffs looks in, normalized
   (`MWTClient.Search.normalize/1`): the words its page shows of it, its
   number (`#12`), title, agent and thread, project, branches, the agent's
-  notes, and its history with the notes it carries.
+  notes, its history with the notes it carries, and its summary timeline,
+  each entry's title and details.
 
   Its commits and files aren't among them: its record doesn't keep them,
   and working them out runs git.
@@ -346,13 +347,16 @@ defmodule MWTClient.Sandbox.Handoff do
 
   @doc """
   The words around the first of `terms` in what the list doesn't show of
-  the handoff, its agent's notes then the notes of its history, as
-  `{before, match, after}`. Nil when there are no terms, or when only what
-  the list shows holds them.
+  the handoff, its agent's notes, then the notes of its history, then its
+  summary timeline, as `{before, match, after}`. Nil when there are no
+  terms, or when only what the list shows holds them.
   """
   @spec snippet(t(), [String.t()]) :: {String.t(), String.t(), String.t()} | nil
   def snippet(%__MODULE__{} = handoff, terms) do
-    Search.snippet(Stream.concat(String.splitter(handoff.body, "\n"), notes(handoff)), terms)
+    Search.snippet(
+      Stream.concat([String.splitter(handoff.body, "\n"), notes(handoff), summary(handoff)]),
+      terms
+    )
   end
 
   defp searched(handoff) do
@@ -367,12 +371,20 @@ defmodule MWTClient.Sandbox.Handoff do
       handoff.onto,
       handoff.body
     ] ++
-      Enum.map(handoff.timeline, &Map.get(&1, :text)) ++ Enum.to_list(notes(handoff))
+      Enum.map(handoff.timeline, &Map.get(&1, :text)) ++
+      Enum.to_list(notes(handoff)) ++ Enum.to_list(summary(handoff))
   end
 
   defp notes(handoff) do
     handoff.timeline
     |> Stream.map(&Map.get(&1, :note))
+    |> Stream.filter(&(is_binary(&1) and &1 != ""))
+  end
+
+  # Its summary timeline, line by line: each entry's title, then its details.
+  defp summary(handoff) do
+    (handoff.summary || [])
+    |> Stream.flat_map(&[&1[:title] | String.split(&1[:detail] || "", "\n")])
     |> Stream.filter(&(is_binary(&1) and &1 != ""))
   end
 

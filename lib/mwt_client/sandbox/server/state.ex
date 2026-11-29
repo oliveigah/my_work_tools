@@ -682,6 +682,7 @@ defmodule MWTClient.Sandbox.Server.State do
       memory()
       |> Map.merge(state)
       |> moved_handoffs()
+      |> searched_handoffs()
       |> Map.put(:firewall, MWTClient.Sandbox.Firewall.upgrade(Map.get(state, :firewall)))
       |> Map.put(:reading, MWTClient.Sandbox.Reading.upgrade(Map.get(state, :reading)))
 
@@ -740,6 +741,15 @@ defmodule MWTClient.Sandbox.Server.State do
   end
 
   defp moved_handoffs(state), do: state
+
+  # What a handoff is searched by may have changed with the code, and the
+  # library opened before it may lack what keeps that: both are brought up
+  # to date, as when the server starts (`HandoffRecords.reindex/1`).
+  defp searched_handoffs(%{username: username} = state) do
+    :ok = MWTClient.Storage.Database.migrate(username, :library)
+    _reindexed = HandoffRecords.reindex(username)
+    state
+  end
 
   # File grants are gone (2026-11-18): each handed the VM a real value no
   # switch could take back. One saved before is dropped with its value;

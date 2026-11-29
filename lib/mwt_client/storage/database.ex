@@ -72,7 +72,8 @@ defmodule MWTClient.Storage.Database do
       {1, MWTClient.Storage.Migrations.LibraryItems},
       {2, MWTClient.Storage.Migrations.LibraryHandoffs},
       {3, MWTClient.Storage.Migrations.FlashcardsUncertain},
-      {4, MWTClient.Storage.Migrations.LibrarySlotSummaries}
+      {4, MWTClient.Storage.Migrations.LibrarySlotSummaries},
+      {5, MWTClient.Storage.Migrations.LibraryHandoffSearchVersion}
     ],
     journal: [
       {1, MWTClient.Storage.Migrations.JournalHttpHistory},

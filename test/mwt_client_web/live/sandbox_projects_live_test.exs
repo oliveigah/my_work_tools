@@ -375,6 +375,57 @@ defmodule MWTClientWeb.SandboxProjectsLiveTest do
     end
   end
 
+  test "Sync reads the page again at once: your repository as it is now, and a read that never answered",
+       %{conn: conn, username: username, repo: repo, shared: shared, vm: vm} do
+    {:ok, _} = Sandbox.add_share(username, shared)
+    git(repo, ["config", "user.name", ""])
+    {:ok, _} = Projects.open(username, repo)
+    server = MWTClient.Vault.Store.whereis(Sandbox.Server, username)
+    :sys.replace_state(server, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
+    test = self()
+    local = Guest.local(vm)
+
+    # A VM whose first answer about the slots never comes.
+    stuck = %{
+      local
+      | exec: fn
+          ["sh", "-c", script, "mwt-slots" | _] = words ->
+            if script =~ "worktree list --porcelain",
+              do: wait(test, :slots, words, local),
+              else: local.exec.(words)
+
+          words ->
+            local.exec.(words)
+        end
+    }
+
+    MWTClient.StandIns.put_guest(username, stuck)
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/projects")
+    assert_receive {:reading, :slots, _never}
+    assert has_element?(view, "#project-identity-app", "no user.name and user.email")
+    assert has_element?(view, "#projects-sync:not([disabled])", "Sync")
+
+    # Your branches didn't move, so the clone doesn't follow a name set
+    # since; a tick within the minute reads only the slots, and leaves a
+    # read going on to finish.
+    git(repo, ["config", "user.name", "You"])
+    git(repo, ["config", "user.email", "you@example.test"])
+    MWTClient.StandIns.put_guest(username, local)
+    send(view.pid, :projects_tick)
+    assert has_element?(view, "#project-identity-app")
+    assert has_element?(view, "#project-slots-reading-app")
+
+    view |> element("#projects-sync") |> render_click()
+    assert has_element?(view, "#projects-sync[disabled]", "Syncing")
+    # The clone first, then the slots, read again.
+    render_async(view, 5_000)
+    render_async(view, 5_000)
+
+    refute has_element?(view, "#project-identity-app")
+    assert has_element?(view, "#slot-state-app-slot-0", "free")
+    assert has_element?(view, "#projects-sync:not([disabled])", "Sync")
+  end
+
   test "slots are added and removed from the page, one at a time", %{
     conn: conn,
     username: username,

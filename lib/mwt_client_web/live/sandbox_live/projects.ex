@@ -2,8 +2,9 @@ defmodule MWTClientWeb.SandboxLive.Projects do
   @moduledoc """
   The projects page: the projects you work with now, each with your
   branches as its clone in the VM fetches them and its worktree slots,
-  kept current while the page is open; and Open project, to bring back one
-  you closed or open another repository from your shared folders.
+  kept current while the page is open (the slots every few seconds, all
+  of it every minute, and at once with Sync); and Open project, to bring
+  back one you closed or open another repository from your shared folders.
 
   A project here is open: MWT follows your branches and shows its slots.
   Closing one takes it off the page and stops following it, and changes
@@ -42,6 +43,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
     doc:
       "projects left in the VM (`MWTClient.Sandbox.Leftovers.list/1`'s answer), :loading, or nil when the VM is off"
 
+  attr :syncing, :boolean, default: false, doc: "whether a sync of the page is going on"
   attr :vm, :any, required: true
   attr :now, DateTime, required: true
 
@@ -54,6 +56,18 @@ defmodule MWTClientWeb.SandboxLive.Projects do
         The projects you work with now. Each is a git repository in a folder you share, cloned in the VM at /work/NAME: its host-origin is your repository on this machine, through MWT, so git fetch host-origin brings your committed branches there as host-origin/BRANCH, and its remote-origin is your repository's own remote origin, as remote-origin/BRANCH; a push is refused. The clone's branches are the VM's. Agents work in its worktree slots, one task branch at a time: slot-0 is the clone itself, and you add more beside it. Each task is based on the branch you name or they ask you for (mwt worktree new TASK --from BRANCH), and they leave their work uncommitted for you to review in Zed there. When you ask, they commit it as you, rebase it onto that base and hand it off (mwt handoff); you land it on the branch you choose: as it is (a fast-forward) when that branch hasn't moved, or as one commit. Only committed work travels; nothing of your working tree. Close a project you aren't working with: it leaves this page and MWT stops following it, while everything in the VM stays. Open project brings it back, or opens another repository from your shared folders.
       </:help>
       <:actions>
+        <.button
+          id="projects-sync"
+          phx-click="sync_projects"
+          disabled={@syncing or @vm.status != :running or @overview.open == []}
+          title="Read everything here again now: your branches, each handoff's conflicts with them, the worktree slots and the projects left in the VM. The page does this by itself every minute, and reads the slots every few seconds."
+        >
+          <.icon
+            name="hero-arrow-path-micro"
+            class={["size-3.5", @syncing && "animate-spin"]}
+          />
+          {if @syncing, do: "Syncing…", else: "Sync"}
+        </.button>
         <.button id="projects-open" variant="primary" phx-click="open_dialog">
           <.icon name="hero-plus-micro" class="size-3.5" /> Open project
         </.button>

@@ -33,8 +33,8 @@ defmodule MWTClient.Sandbox.OptMemTest do
     assert File.read!(Path.join(dir, "agents-block.md")) =~ "## Memory\n\nYour memory is OptMem."
     assert File.read!(Path.join(dir, "AGENTS.md")) =~ "~/.optmem/memo wake"
 
-    # Room in the VM's memories for the mark they get when they join yours.
-    assert File.read!(Path.join(dir, "optmem-entry-chars")) == "#{Memory.vm_limit()}\n"
+    # The VM's memories take what yours do.
+    assert File.read!(Path.join(dir, "optmem-entry-chars")) == "#{Memory.host_limit()}\n"
 
     :ok = Inbox.write(dir, [], ca, optmem: false)
     refute File.exists?(Path.join(dir, "bin/memo"))

@@ -226,7 +226,7 @@ defmodule MWTClient.Sandbox.MemoryTest do
     end
   end
 
-  describe "the room a memory of the VM's needs in yours" do
+  describe "how long a memory of the VM's may be" do
     test "your memory takes what its config says, as memo reads it, else memo's 280", %{
       source: source
     } do
@@ -242,29 +242,22 @@ defmodule MWTClient.Sandbox.MemoryTest do
       assert Memory.host_limit(source) == 250
     end
 
-    test "the VM's takes 5 fewer, for the [vm] mark, so what it notes fits yours" do
-      assert Memory.mark() == "[vm] "
-      assert Memory.vm_limit(280) == 280 - byte_size(Memory.mark())
+    test "a memory of the VM's joins yours as it is: it fits when it fits yours" do
+      assert Memory.too_long(String.duplicate("a", 280), 280) == nil
 
-      fits = String.duplicate("a", Memory.vm_limit(280))
-      assert Memory.too_long(Memory.mark() <> fits, 280) == nil
-
-      # A memory the VM took before it had that room: 278 bytes, 283 marked.
-      long = String.duplicate("a", 278)
-
-      assert Memory.too_long(Memory.mark() <> long, 280) =~
+      # One the VM took while yours was set shorter.
+      assert Memory.too_long(String.duplicate("a", 283), 280) =~
                "283 bytes, and your memory takes at most 280"
 
       # memo counts bytes: an accented letter is two.
-      assert Memory.too_long(Memory.mark() <> String.duplicate("é", 138), 280) =~ "281 bytes"
+      assert Memory.too_long(String.duplicate("é", 141), 280) =~ "282 bytes"
     end
 
-    test "after yours is copied in, the VM's memory takes yours less the mark, its other sizes kept",
+    test "after yours is copied in, the VM's memory takes what yours does, its other sizes kept",
          %{guest: guest, optmem: optmem, source: source} do
-      # The VM's own memo, as its boot script puts it there.
-      File.mkdir_p!(optmem)
-      File.cp!(Memory.vm_memo(), Path.join(optmem, "memo"))
-      File.chmod!(Path.join(optmem, "memo"), 0o755)
+      # As an older MWT left it: shorter than yours.
+      File.mkdir_p!(Path.join(optmem, "memory"))
+      File.write!(Path.join(optmem, "memory/config"), "ENTRY_CHARS = 275\n")
 
       write_log(source, [record(0, "mine")])
       File.write!(Path.join(source, "config"), "ENTRY_CHARS = 250\nWAKE_LINES = 40\n")
@@ -272,15 +265,8 @@ defmodule MWTClient.Sandbox.MemoryTest do
       assert {:ok, 1} = Memory.seed(guest, nil, source)
 
       config = File.read!(Path.join(optmem, "memory/config"))
-      assert config =~ ~r/^\s*ENTRY_CHARS\s+= 245\b/m
       assert config =~ ~r/^\s*WAKE_LINES\s+= 40\b/m
-      assert Memory.host_limit(Path.join(optmem, "memory")) == 245
-    end
-
-    test "a VM with no memo (OptMem off) is left as it is", %{guest: guest, optmem: optmem} do
-      File.mkdir_p!(Path.join(optmem, "memory"))
-      assert :ok = Memory.limit(guest, 275)
-      refute File.exists?(Path.join(optmem, "memory/config"))
+      assert Memory.host_limit(Path.join(optmem, "memory")) == 250
     end
   end
 end

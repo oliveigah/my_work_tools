@@ -2207,7 +2207,7 @@ defmodule MWTClientWeb.SandboxLiveTest do
 
     with_entries = page.(review)
     assert Enum.count(LazyHTML.query(with_entries, "#memory-pick-4[checked]")) == 1
-    assert LazyHTML.text(LazyHTML.query(with_entries, "#memory-text-4")) =~ "[vm] the build"
+    assert LazyHTML.text(LazyHTML.query(with_entries, "#memory-text-4")) == "the build needs bash"
     assert LazyHTML.text(LazyHTML.query(with_entries, "#memory-sync")) =~ "Add and sync"
     assert Enum.count(LazyHTML.query(with_entries, "#memory-bring-back")) == 0
 

@@ -187,6 +187,35 @@ defmodule MWTClient.Sandbox.HandoffRecordsTest do
     assert ids(page(username, %{terms: ["#46"]})) == [46]
   end
 
+  test "its summary timeline is searched, details too; one kept by older code once written again",
+       %{username: username} do
+    summary = [
+      %{
+        at: @now,
+        kind: :prompt,
+        title: "Keep the checkout deadline",
+        detail: "Hold the gateway at 30 s"
+      }
+    ]
+
+    :ok = HandoffRecords.put(username, handoff(1, summary: summary))
+    :ok = HandoffRecords.put(username, handoff(2))
+    assert ids(page(username, %{terms: Search.terms("checkout deadline")})) == [1]
+    assert ids(page(username, %{terms: Search.terms("gateway")})) == [1]
+    assert HandoffRecords.reindex(username) == 0
+
+    # As code that searched no summary kept it.
+    MWTClient.Storage.run(username, :library, fn repo ->
+      repo.query!("UPDATE handoff_records SET search_text = 'task 1', search_version = 0")
+    end)
+
+    assert ids(page(username, %{terms: ["gateway"]})) == []
+    assert HandoffRecords.reindex(username) == 2
+    assert ids(page(username, %{terms: ["gateway"]})) == [1]
+    assert ids(page(username, %{terms: Search.terms("task 2")})) == [2]
+    assert HandoffRecords.reindex(username) == 0
+  end
+
   describe "in the sandbox" do
     test "every handoff is kept, and those waiting come back when MWT starts", %{
       username: username,
@@ -232,6 +261,29 @@ defmodule MWTClient.Sandbox.HandoffRecordsTest do
       refute Map.has_key?(now, :handoffs)
       assert Enum.map(now.waiting_handoffs, & &1.id) == [1]
       assert HandoffRecords.ids(username) == [1, 2]
+    end
+
+    test "a server running from before searches its handoffs as its code now says, once its library can",
+         %{username: username} do
+      summary = [%{at: @now, kind: :status, title: "Moved the retry budget", detail: ""}]
+      :ok = HandoffRecords.put(username, handoff(1, summary: summary))
+
+      # As a library opened before this code: no search version, older text.
+      MWTClient.Storage.run(username, :library, fn repo ->
+        repo.query!("UPDATE handoff_records SET search_text = 'task 1'")
+        repo.query!("ALTER TABLE handoff_records DROP COLUMN search_version")
+        repo.query!("DELETE FROM schema_migrations WHERE version = 5")
+      end)
+
+      _now =
+        Store.whereis(Server, username)
+        |> :sys.get_state()
+        |> Map.put(:code, :older)
+        |> Server.State.current()
+
+      assert ids(page(username, %{terms: Search.terms("retry budget")})) == [1]
+      :ok = HandoffRecords.put(username, handoff(2))
+      assert ids(page(username, %{terms: Search.terms("task 2")})) == [2]
     end
   end
 end

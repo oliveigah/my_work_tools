@@ -146,8 +146,8 @@ defmodule MWTClient.Sandbox.Inbox do
     # MWT's own OptMem, while it is on: nothing of this machine's.
     if Keyword.get(opts, :optmem, true) do
       put_changed(dir, "bin/memo", Files.read!(Memory.vm_memo()), 0o755)
-      # Room in each memory for the mark it gets when it joins yours.
-      put_changed(dir, "optmem-entry-chars", "#{Memory.vm_limit()}\n")
+      # The VM's memories take what yours do, so each fits yours.
+      put_changed(dir, "optmem-entry-chars", "#{Memory.host_limit()}\n")
     else
       drop(dir, "bin/memo")
       drop(dir, "optmem-entry-chars")

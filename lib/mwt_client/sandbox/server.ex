@@ -2540,10 +2540,12 @@ defmodule MWTClient.Sandbox.Server do
 
   # Handoffs were part of the saved state, the latest 100, until each had
   # a row of its own (`HandoffRecords`): those still there move once, and
-  # the state is saved without them from then on. What waits for you is
-  # read back.
+  # the state is saved without them from then on. Those kept with a search
+  # text older code wrote are searched as this code says. What waits for
+  # you is read back.
   defp moved_handoffs(username, saved) do
     :ok = HandoffRecords.import(username, Enum.map(saved || [], &Handoff.upgrade/1))
+    _reindexed = HandoffRecords.reindex(username)
     HandoffRecords.waiting(username)
   end
 

@@ -474,9 +474,10 @@ the VM                           your machine                  a Git server
 - **A slot timeline follows the branch.** Git configuration in the VM
   holds the task ID. The encrypted library holds entries for that task:
   agent updates and contextualized user prompts, each with a title and
-  optional detail. Projects opens on the latest four, with earlier entries
-  a scroll away. Each handoff saves its own snapshot on submission and
-  refreshes it on revision. A later handoff starts a new timeline even if
+  optional detail. Projects opens on the latest four, a handoff's page on
+  the latest fifteen, with earlier entries a scroll away. Each handoff
+  saves its own snapshot on submission and refreshes it on revision, and
+  a search of the handoffs reads its titles and details. A later handoff starts a new timeline even if
   it reuses the branch. Reopening the latest handoff rejoins entries
   recorded while it was ended. Resuming a pruned branch restores its task
   ID. Older single-line entries appear as agent updates.
@@ -526,9 +527,10 @@ the VM                           your machine                  a Git server
   under memo's lock, into the workspace's `from-vm/optmem`, which comes
   here as `from-vm` does, whether or not you have OptMem; yours, when you
   do, takes what you tick from the VM's notes and is then copied in. A
-  note joins yours marked `[vm] `, so the VM's memory takes notes 5 bytes
-  shorter than yours does, set at each boot and after each copy of yours,
-  and the review says before you add anything which won't fit. It is
+  note joins yours as the VM wrote it, with no mark: one about the VM
+  says so itself. The VM's memory takes notes as long as yours does, set
+  at each boot and by each copy of yours, and the review says before you
+  add anything which won't fit. It is
   a feature, on unless you turn it off: off, the VM gets no `memo` and the
   instructions say nothing of it, and what agents noted stays.
 - **`priv/sandbox/agents.md` every session; a guide when a task needs

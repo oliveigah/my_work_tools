@@ -13,6 +13,11 @@ defmodule MWTClient.Sandbox.HandoffRecords do
   asks, straight from the database: a page of the list, one handoff, the
   latest of a branch.
 
+  What a handoff is searched by (`MWTClient.Sandbox.Handoff.search_text/1`)
+  changes with the code: each search text is kept with the version that
+  wrote it, and the sandbox writes again, once, those older than this
+  code's (`reindex/1`).
+
   A handoff is **archived** once it landed or was closed more than
   #{@archive_after_days} days before: the list leaves it out unless asked to include it.
   Nothing moves when it is: it is a date the queries compare, the date
@@ -58,6 +63,10 @@ defmodule MWTClient.Sandbox.HandoffRecords do
           page: pos_integer(),
           pages: pos_integer()
         }
+
+  # Raised whenever what `Handoff.search_text/1` takes in changes: 1 added
+  # the summary timeline's titles and details.
+  @search_version 1
 
   @doc "How many days after it landed or was closed a handoff is archived."
   @spec archive_after_days() :: pos_integer()
@@ -161,15 +170,41 @@ defmodule MWTClient.Sandbox.HandoffRecords do
       [[seq]] ->
         repo.query!(
           """
-          INSERT INTO handoff_records (seq, record, search_text) VALUES (?, ?, ?)
+          INSERT INTO handoff_records (seq, record, search_text, search_version)
+          VALUES (?, ?, ?, ?)
           ON CONFLICT (seq) DO UPDATE SET record = excluded.record,
-            search_text = excluded.search_text
+            search_text = excluded.search_text, search_version = excluded.search_version
           """,
-          [seq, Values.term(handoff), Handoff.search_text(handoff)]
+          [seq, Values.term(handoff), Handoff.search_text(handoff), @search_version]
         )
 
         :ok
     end
+  end
+
+  @doc """
+  Writes again the search text of each handoff whose was written by older
+  code, in one transaction, and says how many: 0 once all are current.
+  Only the sandbox writes, from its own process, when it starts.
+  """
+  @spec reindex(String.t()) :: non_neg_integer()
+  def reindex(username) do
+    Storage.transaction(username, :library, fn repo ->
+      stale =
+        repo.query!(
+          "SELECT seq, record FROM handoff_records WHERE search_version < ?",
+          [@search_version]
+        ).rows
+
+      for [seq, record] <- stale do
+        repo.query!(
+          "UPDATE handoff_records SET search_text = ?, search_version = ? WHERE seq = ?",
+          [Handoff.search_text(read(record)), @search_version, seq]
+        )
+      end
+
+      length(stale)
+    end)
   end
 
   ## Reading

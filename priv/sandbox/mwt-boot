@@ -29,8 +29,7 @@
 #   - the memo tool, MWT's own copy of OptMem, onto the VM's memory disk
 #     (/root/.optmem), with an empty memory when there is none, while the
 #     OptMem feature is on (off, MWT sends none); and the longest memory
-#     the VM's takes, from optmem-entry-chars: room for the [vm] mark a
-#     memory gets when it joins the user's;
+#     the VM's takes, from optmem-entry-chars: what the user's takes;
 #   - which VM this is, when MWT names it: `mwt-boot ID CREATED IMAGE NAME`
 #     writes /etc/mwt-vm, which `mwt vm` sends MWT to compare with the VM it
 #     runs, and a line every interactive login shell prints with the answer;
@@ -265,8 +264,8 @@ if [ -x "$inbox/bin/memo" ]; then
       { echo "mwt-boot: memo init failed" >&2; status=1; }
   fi
 
-  # The longest memory the VM's takes: the user's, less the mark a memory
-  # gets when it joins theirs (MWTClient.Sandbox.Memory.vm_limit/1).
+  # The longest memory the VM's takes: what the user's takes, so each one
+  # fits theirs (MWTClient.Sandbox.Memory.host_limit/1).
   limit=$(cat "$inbox/optmem-entry-chars" 2>/dev/null)
   if [ -n "$limit" ]; then
     MEMORY_DIR=$optmem/memory "$optmem/memo" config "ENTRY_CHARS=$limit" >/dev/null 2>&1 ||

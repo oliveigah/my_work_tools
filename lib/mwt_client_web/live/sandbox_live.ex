@@ -167,6 +167,9 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(:project_dialog, nil)
      |> assign(:project_worktrees, %{})
      |> assign(:projects_timer, nil)
+     |> assign(:projects_syncing, false)
+     |> assign(:projects_synced_at, nil)
+     |> assign(:checkouts_since, nil)
      |> assign(:leftovers, nil)
      |> assign(:monitor, if(connected?(socket), do: Monitor.snapshot(username)))
      |> assign(:monitor_by, :cpu)
@@ -318,8 +321,13 @@ defmodule MWTClientWeb.SandboxLive do
             )
           )
 
+        # Opening the page reads it all but the clones, which follow your
+        # branches by themselves: the next full sync is a minute away.
         :projects ->
-          socket |> assign_overview() |> tick_projects()
+          socket
+          |> assign(:projects_synced_at, System.monotonic_time(:millisecond))
+          |> assign_overview()
+          |> tick_projects()
 
         :setup ->
           assign(
@@ -564,6 +572,7 @@ defmodule MWTClientWeb.SandboxLive do
                   worktrees={@project_worktrees}
                   ports={@ports}
                   leftovers={@leftovers}
+                  syncing={@projects_syncing}
                   settings={@settings}
                   vm={@vm}
                   now={@now}
@@ -927,12 +936,12 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_event("review_memories", _params, socket) do
     case Sandbox.vm_memories(socket.assigns.username) do
       {:ok, %{entries: entries, upto: upto, more: more, size: size}} ->
-        # What won't fit yours once marked, said before you add anything.
+        # What won't fit yours, said before you add anything.
         limit = MWTClient.Sandbox.Memory.host_limit()
 
         errors =
           for entry <- entries,
-              why = MWTClient.Sandbox.Memory.too_long(marked(entry), limit),
+              why = MWTClient.Sandbox.Memory.too_long(entry.text, limit),
               into: %{},
               do: {entry.index, why}
 
@@ -975,7 +984,7 @@ defmodule MWTClientWeb.SandboxLive do
       for index <- Map.get(choices, "pick", []),
           {index, ""} <- [Integer.parse(index)],
           entry = Enum.find(review.entries, &(&1.index == index)),
-          do: {entry, String.trim(texts[to_string(index)] || marked(entry))}
+          do: {entry, String.trim(texts[to_string(index)] || entry.text)}
 
     # One that doesn't fit yours stops them all, before any goes in.
     case for {entry, text} <- picked,
@@ -2751,6 +2760,9 @@ defmodule MWTClientWeb.SandboxLive do
     end
   end
 
+  def handle_event("sync_projects", _params, socket),
+    do: {:noreply, sync_projects(socket, :now)}
+
   def handle_event("remove_leftover", %{"name" => name}, socket) do
     case Leftovers.remove(socket.assigns.username, name) do
       :ok ->
@@ -3133,12 +3145,15 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   # While the Projects page is shown, its projects' slots are read again
-  # every few seconds, and the page with them.
+  # every few seconds, and the page with them; every minute, all of it
+  # (`sync_projects/2`).
   def handle_info(:projects_tick, socket) do
     socket = assign(socket, :projects_timer, nil)
 
     if socket.assigns.page == :projects,
-      do: {:noreply, socket |> refresh() |> assign_overview(:tick) |> tick_projects()},
+      do:
+        {:noreply,
+         socket |> refresh() |> assign_overview(:tick) |> sync_projects(:due) |> tick_projects()},
       else: {:noreply, socket}
   end
 
@@ -3185,6 +3200,16 @@ defmodule MWTClientWeb.SandboxLive do
     do:
       {:noreply,
        assign(socket, :leftovers, {:error, "Looking at the VM failed: #{inspect(reason)}"})}
+
+  # The clones are synced: the page is read again, slots and projects left
+  # in the VM too. A sync that failed says so in each project's clone line.
+  def handle_async(:projects_sync, _result, socket) do
+    socket = assign(socket, :projects_syncing, false)
+
+    if socket.assigns.page == :projects,
+      do: {:noreply, socket |> refresh() |> assign_overview(:sync)},
+      else: {:noreply, socket}
+  end
 
   def handle_async(:project_checkouts, {:ok, read}, socket),
     do: {:noreply, update(socket, :project_worktrees, &Map.merge(&1, read))}
@@ -3588,15 +3613,47 @@ defmodule MWTClientWeb.SandboxLive do
   # The open projects, read when the page opens, after you act on a project
   # and every few seconds (`tick_projects/1`), with their slots, read from
   # the VM apart from the page; what was read last stays shown meanwhile.
-  # Projects left in the VM are looked for when the page opens and after
-  # you act, not at each tick: measuring them reads the Work disk.
+  # Projects left in the VM are looked for when the page opens, after you
+  # act and at each sync, not at each tick: measuring them reads the Work
+  # disk. After a sync, a read of the slots still going on is made again.
   defp assign_overview(socket, why \\ :act) do
     overview = Projects.overview(socket.assigns.username)
 
     socket
     |> assign(:project_overview, overview)
-    |> read_checkouts(Enum.map(overview.open, & &1.project.name))
+    |> read_checkouts(Enum.map(overview.open, & &1.project.name), why == :sync)
     |> then(&if(why == :tick, do: &1, else: assign_leftovers(&1)))
+  end
+
+  # Everything the page shows, read again apart from it: each open
+  # project's clone prepared again with your branches, and its handoffs'
+  # conflicts worked out again (`Projects.mirror/2`, as when your branches
+  # move), then its slots and the projects left in the VM. When you press
+  # Sync, and every minute while the page is shown.
+  @projects_sync_every 60_000
+
+  defp sync_projects(socket, why) do
+    %{projects_synced_at: since, projects_syncing: syncing?} = socket.assigns
+    now = System.monotonic_time(:millisecond)
+    due? = why == :now or since == nil or now - since >= @projects_sync_every
+
+    if due? and not syncing? and connected?(socket) and socket.assigns.vm.status == :running do
+      username = socket.assigns.username
+      names = Enum.map(socket.assigns.project_overview.open, & &1.project.name)
+
+      socket
+      |> assign(projects_syncing: true, projects_synced_at: now)
+      |> start_async(:projects_sync, fn ->
+        names
+        |> Task.async_stream(&Projects.mirror(username, &1),
+          timeout: :infinity,
+          max_concurrency: 4
+        )
+        |> Stream.run()
+      end)
+    else
+      socket
+    end
   end
 
   @projects_every 5_000
@@ -3625,9 +3682,19 @@ defmodule MWTClientWeb.SandboxLive do
     end
   end
 
+  # A read of the slots that hasn't answered in this long is made again: a
+  # trip into the VM that never ends would keep the page as it was.
+  @checkouts_stuck 30_000
+
   # Each open project's checkouts, read side by side: two trips into the VM
-  # each. A read still going on is left to finish.
-  defp read_checkouts(socket, names) do
+  # each. A read still going on is left to finish, unless `again?` or it
+  # is stuck; the one made instead takes its place.
+  defp read_checkouts(socket, names, again?) do
+    now = System.monotonic_time(:millisecond)
+    reading? = Map.has_key?(socket.private[:live_async] || %{}, :project_checkouts)
+    since = socket.assigns[:checkouts_since]
+    stuck? = since != nil and now - since >= @checkouts_stuck
+
     cond do
       socket.assigns.vm.status != :running ->
         assign(socket, :project_worktrees, %{})
@@ -3635,13 +3702,15 @@ defmodule MWTClientWeb.SandboxLive do
       not connected?(socket) or names == [] ->
         socket
 
-      Map.has_key?(socket.private[:live_async] || %{}, :project_checkouts) ->
+      reading? and not again? and not stuck? ->
         socket
 
       true ->
         username = socket.assigns.username
 
         socket
+        |> cancel_async(:project_checkouts)
+        |> assign(:checkouts_since, now)
         |> update(:project_worktrees, fn worktrees ->
           Enum.reduce(names, worktrees, &Map.put_new(&2, &1, :reading))
         end)
@@ -4345,9 +4414,6 @@ defmodule MWTClientWeb.SandboxLive do
   # Types start unnamed; a preset suggests its own name.
   defp preset_name(%{id: id}) when id in [:token, :network, :saved_command], do: ""
   defp preset_name(%{name: name}), do: name
-
-  # A memory of the VM's as it joins yours: marked.
-  defp marked(entry), do: MWTClient.Sandbox.Memory.mark() <> entry.text
 
   # The memories ticked in the review join yours; with `sync?`, yours is
   # then copied into the VM. A text memo refuses stays in the review, with

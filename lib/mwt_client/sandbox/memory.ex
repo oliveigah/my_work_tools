@@ -29,10 +29,9 @@ defmodule MWTClient.Sandbox.Memory do
       the workspace's `from-vm/optmem`, which then comes to this machine,
       at each sync, whether or not you have OptMem here.
     * `bring_back/1` - adds chosen entries to your memory with `memo note`,
-      each marked `[vm] ` (`mark/0`). Your memo takes at most
-      `host_limit/0` bytes, the mark included, so the VM's memory takes 5
-      fewer (`vm_limit/1`): MWT sets it at each boot and after each copy
-      of yours, which brings your memory's config with it (`limit/2`).
+      as the VM wrote them. The VM's memory takes what yours does
+      (`host_limit/0`): MWT sets it at each boot, and each copy of yours
+      brings your memory's config with it.
     * `move_in/2` - a VM made before 2026-11-16 kept its memory in a folder
       of this machine; the first start of one with the disk copies it in.
 
@@ -126,13 +125,8 @@ defmodule MWTClient.Sandbox.Memory do
   @spec vm_memo() :: Path.t()
   def vm_memo, do: Path.join([:code.priv_dir(:mwt_client), "optmem", "memo"])
 
-  @mark "[vm] "
   # memo's own: what a memory takes when its config sets nothing.
   @default_entry_chars 280
-
-  @doc "What marks a memory brought back from the VM in yours."
-  @spec mark() :: String.t()
-  def mark, do: @mark
 
   @doc """
   The longest memory yours takes, in bytes: `ENTRY_CHARS` where its config
@@ -158,28 +152,18 @@ defmodule MWTClient.Sandbox.Memory do
   end
 
   @doc """
-  The longest memory the VM's takes, for one that takes `host` bytes: room
-  for the mark it gets when it joins yours.
+  Why `text`, a memory of the VM's as it joins yours, doesn't fit yours,
+  which takes `limit` bytes; nil when it does.
 
-      iex> MWTClient.Sandbox.Memory.vm_limit(280)
-      275
-  """
-  @spec vm_limit(pos_integer()) :: pos_integer()
-  def vm_limit(host \\ host_limit()), do: host - byte_size(@mark)
-
-  @doc """
-  Why `text`, a memory of the VM's as it joins yours, marked, doesn't fit
-  yours, which takes `limit` bytes; nil when it does.
-
-      iex> MWTClient.Sandbox.Memory.too_long("[vm] ok", 280)
+      iex> MWTClient.Sandbox.Memory.too_long("ok", 280)
       nil
   """
   @spec too_long(String.t(), pos_integer()) :: String.t() | nil
   def too_long(text, limit) do
     if byte_size(text) > limit,
       do:
-        "#{byte_size(text)} bytes, and your memory takes at most #{limit}, its #{@mark |> String.trim()} mark " <>
-          "included: shorten it here, or untick it."
+        "#{byte_size(text)} bytes, and your memory takes at most #{limit}: " <>
+          "shorten it here, or untick it."
   end
 
   @doc "Your `memo` tool, or nil when OptMem isn't installed here."
@@ -242,10 +226,9 @@ defmodule MWTClient.Sandbox.Memory do
       try do
         with {:ok, _} <- guest.exec.(["rm", "-rf", "--", guest.place.(incoming)]),
              :ok <- FolderSync.copy(copy, guest, incoming),
-             :ok <- swap(guest, expect),
-             # Your config came with it: the VM's memories still leave room
-             # for the mark.
-             :ok <- limit(guest, vm_limit(host_limit(source))) do
+             # Your config comes with it: the VM's memories then take what
+             # yours do.
+             :ok <- swap(guest, expect) do
           {:ok, count}
         else
           {:error, :moved_on} -> {:error, :moved_on}
@@ -352,26 +335,6 @@ defmodule MWTClient.Sandbox.Memory do
 
       {:error, message} ->
         {:error, "Copying the VM's memory out failed: #{message}"}
-    end
-  end
-
-  @doc """
-  Has the VM's memory take memories of at most `bytes`, with the VM's own
-  memo (`memo config ENTRY_CHARS=…`, which keeps its other sizes); nothing
-  when the VM has no memo (OptMem off).
-  """
-  @spec limit(map(), pos_integer()) :: :ok | {:error, String.t()}
-  def limit(guest, bytes) do
-    memo = guest.place.(Path.join(@vm, "memo"))
-    memory = guest.place.(Path.join(@vm, "memory"))
-    script = ~S([ -x "$1" ] || exit 0; MEMORY_DIR="$2" exec "$1" config "$3" >/dev/null)
-
-    case guest.exec.(["sh", "-c", script, "mwt-memory", memo, memory, "ENTRY_CHARS=#{bytes}"]) do
-      {:ok, _} ->
-        :ok
-
-      {:error, message} ->
-        {:error, "setting the VM's memories to #{bytes} bytes failed: #{message}"}
     end
   end
 

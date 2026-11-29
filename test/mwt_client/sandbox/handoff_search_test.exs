@@ -28,6 +28,20 @@ defmodule MWTClient.Sandbox.HandoffSearchTest do
             text: "claude took it back for more work",
             note: "Cover the expired cookie case too"
           }
+        ],
+        summary: [
+          %{
+            at: ~U[2026-11-20 09:00:00Z],
+            kind: :prompt,
+            title: "Keep the checkout deadline",
+            detail: "The user asked:\n\n- keep the **gateway** deadline at 30 s"
+          },
+          %{
+            at: ~U[2026-11-20 09:30:00Z],
+            kind: :status,
+            title: "Traced the timeout to the pool",
+            detail: ""
+          }
         ]
       },
       fields
@@ -50,7 +64,10 @@ defmodule MWTClient.Sandbox.HandoffSearchTest do
           "main",
           "redis reconnects",
           "handed it off",
-          "expired cookie"
+          "expired cookie",
+          "checkout deadline",
+          "traced pool",
+          "gateway 30 s"
         ] do
       assert matches?(handoff, words), words
     end
@@ -70,10 +87,11 @@ defmodule MWTClient.Sandbox.HandoffSearchTest do
   end
 
   test "one from before agents or threads were kept matches on the rest" do
-    handoff = handoff(agent: nil, thread: nil, timeline: [])
+    handoff = handoff(agent: nil, thread: nil, timeline: [], summary: [])
 
     assert matches?(handoff, "login")
     refute matches?(handoff, "cookie")
+    refute matches?(handoff, "gateway")
   end
 
   test "the words around a match are taken from its notes, then from its history's" do
@@ -82,6 +100,14 @@ defmodule MWTClient.Sandbox.HandoffSearchTest do
 
     assert {"Cover the ", "expired", " cookie case too"} =
              Handoff.snippet(handoff(), Search.terms("expired"))
+  end
+
+  test "then from its summary timeline: each entry's title, then its details" do
+    assert {"Traced the ", "timeout", " to the pool"} =
+             Handoff.snippet(handoff(body: "", timeline: []), Search.terms("timeout"))
+
+    assert {"- keep the **", "gateway", "** deadline at 30 s"} =
+             Handoff.snippet(handoff(), Search.terms("gateway"))
   end
 
   test "a match in what the list shows already has no words around it" do

@@ -534,29 +534,56 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
 
   attr :entries, :list, required: true
 
+  # The timeline shows its latest entries, as many as fit 15 rows (`min-h-10`
+  # each, 2.5rem, and the list's padding: `max-h-[39rem]`), and scrolls up
+  # for the earlier ones.
+  @summary_rows 15
+
   defp summary_timeline(assigns) do
+    count = length(assigns.entries)
+    assigns = assign(assigns, count: count, more?: count > @summary_rows)
+
     ~H"""
     <section id="handoff-summary" class="overflow-hidden rounded-xl border border-line bg-panel">
-      <header class="border-b border-line-soft bg-deep/40 px-4 py-2">
-        <h2 class="text-[12px] font-semibold text-ink">Summary timeline</h2>
-      </header>
-      <ul role="list" class="list-none px-4 py-3 text-[13px]">
-        <li
-          :for={{entry, index} <- Enum.with_index(@entries)}
-          class="group/entry grid min-h-10 grid-cols-[1.5rem_6.75rem_minmax(0,1fr)] items-center rounded-lg px-3 text-muted last:bg-accent-soft/40 last:font-medium last:text-ink"
+      <header class="flex items-center gap-2 border-b border-line-soft bg-deep/40 px-4 py-2">
+        <h2 id="handoff-summary-label" class="flex-1 text-[12px] font-semibold text-ink">
+          Summary timeline
+        </h2>
+        <span
+          :if={@more?}
+          id="handoff-summary-count"
+          class="text-[11px] text-faint"
+          title="The latest are shown: scroll up for the earlier ones"
         >
-          <.summary_marker />
-          <.summary_timestamp at={entry.at} />
-          <div class="min-w-0 py-2">
-            <div class="border-l border-line pl-3">
-              <.summary_entry_text
-                id={summary_entry_id("handoff-summary", entry, index)}
-                entry={entry}
-              />
+          {@count} entries
+        </span>
+      </header>
+      <%!-- The reverse scroll area opens at the latest entry and keeps reading order. --%>
+      <div
+        id="handoff-summary-viewport"
+        class="flex max-h-[39rem] flex-col-reverse overflow-y-auto"
+        tabindex="0"
+        role="region"
+        aria-labelledby="handoff-summary-label"
+      >
+        <ul role="list" class="shrink-0 list-none px-4 py-3 text-[13px]">
+          <li
+            :for={{entry, index} <- Enum.with_index(@entries)}
+            class="group/entry grid min-h-10 grid-cols-[1.5rem_6.75rem_minmax(0,1fr)] items-center rounded-lg px-3 text-muted last:bg-accent-soft/40 last:font-medium last:text-ink"
+          >
+            <.summary_marker />
+            <.summary_timestamp at={entry.at} />
+            <div class="min-w-0 py-2">
+              <div class="border-l border-line pl-3">
+                <.summary_entry_text
+                  id={summary_entry_id("handoff-summary", entry, index)}
+                  entry={entry}
+                />
+              </div>
             </div>
-          </div>
-        </li>
-      </ul>
+          </li>
+        </ul>
+      </div>
     </section>
     """
   end

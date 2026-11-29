@@ -150,6 +150,39 @@ defmodule MWTClientWeb.SandboxHandoffsListLiveTest do
     refute has_element?(view, "#handoff-search-clear")
   end
 
+  test "a search finds a handoff by its summary timeline, details too, which the page shows 15 rows of",
+       %{conn: conn, username: username} do
+    entry = fn n ->
+      %{
+        at: DateTime.add(~U[2026-11-20 09:00:00Z], n, :minute),
+        kind: :status,
+        title: "Step #{n}",
+        detail: if(n == 3, do: "Moved the **retry budget** to the gateway", else: "")
+      }
+    end
+
+    keep(username, 1, summary: Enum.map(1..17, entry))
+    keep(username, 2, summary: [entry.(1)])
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs")
+    view |> form("#handoff-search", %{"term" => "retry budget"}) |> render_change()
+    assert shown(view) == [1]
+    assert has_element?(view, "#handoff-snippet-1 mark", "retry")
+
+    view |> form("#handoff-search", %{"term" => "step 1"}) |> render_change()
+    assert shown(view) == [2, 1]
+
+    # The latest entries, in a box that scrolls up for the earlier ones.
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs?id=1")
+    assert has_element?(view, "#handoff-summary-viewport[role=region] li", "Step 17")
+    assert has_element?(view, "#handoff-summary-viewport li:first-child", "Step 1")
+    assert has_element?(view, "#handoff-summary-count", "17 entries")
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs?id=2")
+    assert has_element?(view, "#handoff-summary-viewport li", "Step 1")
+    refute has_element?(view, "#handoff-summary-count")
+  end
+
   test "a new search starts from its first page", %{conn: conn, username: username} do
     for id <- 1..30, do: keep(username, id, body: if(rem(id, 2) == 0, do: "even", else: "odd"))
 
