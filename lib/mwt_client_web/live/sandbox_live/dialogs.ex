@@ -1,11 +1,8 @@
 defmodule MWTClientWeb.SandboxLive.Dialogs do
   @moduledoc """
-  The two dialogs about what the VM keeps:
-
-    * `create/1` - before the VM is created or recreated: what happens to
-      its Home and Cache, and whether its memory starts from yours;
-    * `memory_review/1` - syncing the VM's memory with yours: its new
-      memories, to pick which join yours, then yours copied in.
+  The dialog about what the VM keeps, `create/1`: before the VM is created
+  or recreated, what happens to its Home and Cache, and whether its memory
+  starts from yours.
   """
   use MWTClientWeb, :html
 
@@ -117,33 +114,27 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
             </div>
           </fieldset>
 
-          <fieldset id="create-memory">
+          <fieldset :if={@memory.host?} id="create-memory">
             <legend class="text-xs font-semibold text-ink">The VM's memory</legend>
-            <%= if @memory.host? do %>
-              <label
-                for="create-seed-memory"
-                class="mt-2 flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-soft bg-deep/30 px-3 py-2.5 transition-colors hover:border-line"
-              >
-                <input type="hidden" name="create[seed_memory]" value="false" />
-                <input
-                  type="checkbox"
-                  id="create-seed-memory"
-                  name="create[seed_memory]"
-                  value="true"
-                  class="mt-0.5 size-3.5 accent-[var(--color-accent)]"
-                />
-                <span>
-                  <span class="block text-xs font-medium text-ink">Start it from a copy of mine</span>
-                  <span class="mt-0.5 block text-[11px] leading-4 text-muted">
-                    Replaces what the VM remembers (it is moved aside, not deleted). Copies every memory you have, work ones included, into a VM whose traffic is open by default.
-                  </span>
+            <label
+              for="create-seed-memory"
+              class="mt-2 flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-soft bg-deep/30 px-3 py-2.5 transition-colors hover:border-line"
+            >
+              <input type="hidden" name="create[seed_memory]" value="false" />
+              <input
+                type="checkbox"
+                id="create-seed-memory"
+                name="create[seed_memory]"
+                value="true"
+                class="mt-0.5 size-3.5 accent-[var(--color-accent)]"
+              />
+              <span>
+                <span class="block text-xs font-medium text-ink">Start it from a copy of mine</span>
+                <span class="mt-0.5 block text-[11px] leading-4 text-muted">
+                  Replaces what the VM remembers: it is moved aside in the VM, and in MWT's copy in ~/mwt-vm, never deleted. Copies every memory you have, work ones included, into a VM whose traffic is open by default. Unticked, the VM keeps its own.
                 </span>
-              </label>
-            <% else %>
-              <p class="mt-1 text-[11px] leading-4 text-muted">
-                It stays as it is. OptMem isn't installed on this machine, so there is no memory of yours to copy.
-              </p>
-            <% end %>
+              </span>
+            </label>
           </fieldset>
         </div>
 
@@ -201,111 +192,6 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
         <span :if={@text} class="mt-0.5 block text-[11px] leading-4 text-muted">{@text}</span>
       </span>
     </label>
-    """
-  end
-
-  attr :review, :map, required: true
-
-  def memory_review(assigns) do
-    assigns = assign(assigns, :picked, Map.get(assigns.review, :picked))
-
-    ~H"""
-    <div
-      id="memory-review"
-      class="fixed inset-0 z-50 flex items-center justify-center p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="memory-review-title"
-      phx-window-keydown="close_review"
-      phx-key="Escape"
-    >
-      <div class="absolute inset-0 bg-black/50" phx-click="close_review"></div>
-      <.form
-        for={%{}}
-        as={:review}
-        id="memory-review-form"
-        phx-submit="bring_back"
-        class="relative flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/30 dark:shadow-black/60"
-      >
-        <div class="border-b border-line-soft px-5 py-4">
-          <p id="memory-review-title" class="text-[15px] font-semibold text-ink">
-            Sync the VM's memory with yours
-          </p>
-          <p class="mt-1 text-xs leading-5 text-muted">
-            Review the VM's notes and uncheck any you want to skip. Selected notes join your memory. Sync then replaces the VM's memory with yours and sets aside a copy of its previous memory.
-          </p>
-        </div>
-
-        <%= if @review.entries == [] do %>
-          <div class="px-5 py-10 text-center text-xs text-muted" id="memory-review-empty">
-            Nothing new from the VM since the last sync.
-          </div>
-        <% else %>
-          <ul class="min-h-0 flex-1 divide-y divide-line-soft overflow-y-auto">
-            <li
-              :for={entry <- @review.entries}
-              id={"memory-entry-#{entry.index}"}
-              class="flex gap-3 px-5 py-3"
-            >
-              <input
-                type="checkbox"
-                id={"memory-pick-#{entry.index}"}
-                name="review[pick][]"
-                value={entry.index}
-                checked={is_nil(@picked) or MapSet.member?(@picked, entry.index)}
-                aria-label={"Add memory #{entry.id}"}
-                class="mt-1 size-4 shrink-0 cursor-pointer accent-accent"
-              />
-              <div class="min-w-0 flex-1">
-                <p class="font-mono text-[10px] text-faint">#{entry.id} · {entry.date}</p>
-                <textarea
-                  id={"memory-text-#{entry.index}"}
-                  name={"review[text][#{entry.index}]"}
-                  rows="2"
-                  class="mt-1 w-full resize-y rounded-md border border-line-soft bg-deep/40 px-2 py-1.5 text-xs leading-5 text-ink outline-none focus:border-accent/60"
-                >{@review.texts[entry.index] || entry.text}</textarea>
-                <p
-                  :if={@review.errors[entry.index]}
-                  id={"memory-error-#{entry.index}"}
-                  class="mt-1 text-[11px] leading-4 text-bad"
-                >
-                  {@review.errors[entry.index]}
-                </p>
-              </div>
-            </li>
-          </ul>
-        <% end %>
-
-        <p
-          :if={@review.more > 0}
-          id="memory-review-more"
-          class="border-t border-line-soft px-5 py-2.5 text-[11px] leading-4 text-muted"
-        >
-          {@review.more} more after these. Save this batch and reopen the review for the remaining notes.
-        </p>
-
-        <div class="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft px-5 py-3">
-          <.button type="button" id="memory-close" phx-click="close_review">Cancel</.button>
-          <.button
-            :if={@review.more > 0}
-            type="submit"
-            id="memory-bring-back"
-            variant="primary"
-          >
-            Save this batch
-          </.button>
-          <.button
-            :if={@review.more == 0}
-            type="submit"
-            id="memory-sync"
-            variant="primary"
-          >
-            <.icon name="hero-arrows-right-left-micro" class="size-3.5" />
-            {if @review.entries == [], do: "Sync", else: "Add and sync"}
-          </.button>
-        </div>
-      </.form>
-    </div>
     """
   end
 

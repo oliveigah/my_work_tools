@@ -28,8 +28,7 @@
 #                          in every repository, so a clean slot stays clean;
 #   - the memo tool, MWT's own copy of OptMem, onto the VM's memory disk
 #     (/root/.optmem), with an empty memory when there is none, while the
-#     OptMem feature is on (off, MWT sends none); and the longest memory
-#     the VM's takes, from optmem-entry-chars: what the user's takes;
+#     OptMem feature is on (off, MWT sends none);
 #   - which VM this is, when MWT names it: `mwt-boot ID CREATED IMAGE NAME`
 #     writes /etc/mwt-vm, which `mwt vm` sends MWT to compare with the VM it
 #     runs, and a line every interactive login shell prints with the answer;
@@ -264,13 +263,6 @@ if [ -x "$inbox/bin/memo" ]; then
       { echo "mwt-boot: memo init failed" >&2; status=1; }
   fi
 
-  # The longest memory the VM's takes: what the user's takes, so each one
-  # fits theirs (MWTClient.Sandbox.Memory.host_limit/1).
-  limit=$(cat "$inbox/optmem-entry-chars" 2>/dev/null)
-  if [ -n "$limit" ]; then
-    MEMORY_DIR=$optmem/memory "$optmem/memo" config "ENTRY_CHARS=$limit" >/dev/null 2>&1 ||
-      { echo "mwt-boot: could not set the VM's memories to $limit bytes" >&2; status=1; }
-  fi
 fi
 
 # An older MWT put two agents in Zed's settings, Claude (MWT) and Codex

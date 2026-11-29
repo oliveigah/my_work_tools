@@ -391,7 +391,7 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       assert File.regular?(Path.join(home, ".optmem/memory/LOG.txt"))
     end
 
-    test "the VM's memories take what MWT says: what yours take", %{
+    test "the VM's memory keeps its own sizes: the boot sets none", %{
       inbox: inbox,
       home: home,
       boot: boot
@@ -399,18 +399,16 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       File.mkdir_p!(Path.join(inbox, "bin"))
       File.cp!(MWTClient.Sandbox.Memory.vm_memo(), Path.join(inbox, "bin/memo"))
       File.chmod!(Path.join(inbox, "bin/memo"), 0o755)
+      # What an older MWT left, matching the VM's to yours.
       File.write!(Path.join(inbox, "optmem-entry-chars"), "250\n")
 
       assert {"", 0} = boot.()
       memory = Path.join(home, ".optmem/memory")
       assert File.regular?(Path.join(memory, "LOG.txt"))
-      assert MWTClient.Sandbox.Memory.host_limit(memory) == 250
-
-      # Every boot: a VM an older MWT set shorter takes yours again.
       File.write!(Path.join(memory, "config"), "ENTRY_CHARS = 275\n")
-      File.write!(Path.join(inbox, "optmem-entry-chars"), "280\n")
+
       assert {"", 0} = boot.()
-      assert MWTClient.Sandbox.Memory.host_limit(memory) == 280
+      assert File.read!(Path.join(memory, "config")) == "ENTRY_CHARS = 275\n"
     end
 
     test "the adapters an older MWT's ACP shell installed go, and the rest of the cache stays",

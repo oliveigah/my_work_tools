@@ -29,7 +29,6 @@ defmodule MWTClient.Sandbox do
     Destinations,
     Event,
     Grant,
-    Memory,
     Ports,
     Projects,
     Server,
@@ -269,66 +268,6 @@ defmodule MWTClient.Sandbox do
   @spec delete_build(username(), String.t()) ::
           :ok | {:error, :busy | :not_found | :current | :in_use}
   def delete_build(username, ref), do: Server.call(username, {:delete_build, ref})
-
-  @doc """
-  The VM's memories you haven't reviewed: those noted after its memory was
-  copied from yours, or after your last review, read through the running
-  VM, less those a review that ended with some refused already added to
-  yours. `upto` is what to pass to `bring_back/3` or `dismiss_memories/2`
-  once you are done with them, and `size` to `sync_memory/2`.
-  """
-  @spec vm_memories(username()) ::
-          {:ok, Memory.fetched()} | {:error, :not_running | String.t()}
-  def vm_memories(username) do
-    case Server.call(username, :memory) do
-      %{vm: %{running?: true, name: name}, from: from} = memory ->
-        added = MapSet.new(Map.get(memory, :added, []))
-
-        with {:ok, guest} <- Projects.guest(username, %{status: :running, name: name}),
-             {:ok, fetched} <- Memory.fetch(guest, from),
-             do: {:ok, %{fetched | entries: Enum.reject(fetched.entries, &(&1.index in added))}}
-
-      _stopped ->
-        {:error, :not_running}
-    end
-  end
-
-  @doc """
-  Adds `picked`, memories chosen from the VM's as `{index, text}`, to your
-  memory with `memo note`, and marks everything up to `upto` reviewed when
-  all of them went in. When some didn't, those that did are kept apart, so
-  the next review offers only the rest. Returns memo's answer per text.
-  """
-  @spec bring_back(username(), [{non_neg_integer(), String.t()}], non_neg_integer()) ::
-          [:ok | {:error, String.t()}]
-  def bring_back(username, picked, upto) do
-    results = Memory.bring_back(Enum.map(picked, &elem(&1, 1)))
-    added = for {{index, _text}, :ok} <- Enum.zip(picked, results), do: index
-
-    cond do
-      Enum.all?(results, &(&1 == :ok)) -> Server.call(username, {:reviewed, upto, added})
-      added != [] -> Server.call(username, {:reviewed, 0, added})
-      true -> :ok
-    end
-
-    results
-  end
-
-  @doc "Marks the VM's memories up to `upto` reviewed without adding any."
-  @spec dismiss_memories(username(), non_neg_integer()) :: :ok
-  def dismiss_memories(username, upto), do: Server.call(username, {:reviewed, upto, []})
-
-  @doc """
-  Syncs the VM's memory, in a task, while the VM runs: a copy of it goes
-  into the workspace's `from-vm/optmem`, and comes to this machine as that
-  folder does, whether or not you have OptMem here; then, when you do, a
-  copy of yours replaces it there, what it had moved aside in it. With
-  `expect`, the `size` of `vm_memories/1`, yours goes in only if the VM
-  noted nothing since.
-  """
-  @spec sync_memory(username(), non_neg_integer() | nil) ::
-          :ok | {:error, :busy | :not_running}
-  def sync_memory(username, expect \\ nil), do: Server.call(username, {:sync_memory, expect})
 
   @doc """
   Turns a grant on for `minutes`, or `:until_off`. With `uses: :all`, every

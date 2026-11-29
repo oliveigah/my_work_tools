@@ -636,40 +636,6 @@ defmodule MWTClientWeb.SandboxLive.Components do
   end
 
   @doc """
-  The button that syncs the VM's memory: with OptMem here, it opens the
-  review of what the VM noted, which ends with the VM's copied out to the
-  workspace and yours copied in; without, it copies the VM's out only. The
-  VM's memory is on its disk, so only while it runs.
-  """
-  attr :id, :string, required: true
-  attr :vm, :any, required: true
-  attr :host, :boolean, required: true, doc: "whether OptMem is installed on this machine"
-
-  def memory_sync_button(assigns) do
-    ~H"""
-    <.button
-      id={@id}
-      variant="primary"
-      phx-click="review_memories"
-      disabled={@vm.status != :running or not is_nil(@vm.busy)}
-      title={
-        if(@vm.status == :running,
-          do:
-            if(@host,
-              do: "See what the VM noted, then copy your memory in",
-              else: "Copy the VM's memory to ~/mwt-vm/from-vm/optmem"
-            ),
-          else: "Start the VM first: its memory is on its disk"
-        )
-      }
-    >
-      <.icon name="hero-arrows-right-left-micro" class="size-3.5" />
-      {if @host, do: "Sync with mine", else: "Sync to this machine"}
-    </.button>
-    """
-  end
-
-  @doc """
   Syncs a shared folder's copy in the VM, or every one when `path` is nil
   (`MWTClient.Sandbox.Server.ShareSync`). It turns while one is under way
   or due for it.

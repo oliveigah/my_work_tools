@@ -32,7 +32,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
   }
 
   alias MWTClient.Sandbox.Msb.Commands
-  alias MWTClient.Sandbox.Server.{Copying, HostRuns, ShareSync, State}
+  alias MWTClient.Sandbox.Server.{Copying, HostRuns, MemoryCopy, ShareSync, State}
 
   @build_log_limit 400
   # The VM actions that may start a VM.
@@ -83,6 +83,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
   Starts one of the VM's actions (start, stop, a copy of Home and the like) in a task, with `busy` as what the pages show meanwhile.
   """
   def vm_task(state, action, busy) do
+    # Taken while the VM is still free: the stop's own copy of its memory.
+    memory_copy = if action == :stop, do: MemoryCopy.copy_job(state)
     state = state |> State.write_inbox() |> State.change(:vm, &%{&1.vm | busy: busy, error: nil})
 
     # A VM made before MWT kept records gets one now, for its boot to write.
@@ -121,6 +123,9 @@ defmodule MWTClient.Sandbox.Server.Machine do
 
         :stop ->
           fn ->
+            # The memory as it is at the last moment, here before it goes.
+            _copied = MemoryCopy.run(memory_copy)
+
             with {:ok, _output} = stopped <- Bubble.stop(username),
                  :ok <- Copying.drain(server),
                  do: stopped
@@ -220,6 +225,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
     options = Map.merge(@create_defaults, options || %{})
 
     with :ok <- check_options(state, options) do
+      memory_copy = MemoryCopy.copy_job(state)
       load = load_again(state)
       busy = if load, do: "#{busy} (loading the image into this MWT's msb first)", else: busy
 
@@ -244,6 +250,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
         ref: state.image.tag,
         record: record,
         boot: boot_job(state, record, options.seed_memory),
+        memory_copy: memory_copy,
         spec: :erlang.phash2(spec),
         args: args,
         options: options,
@@ -297,6 +304,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
   end
 
   defp run_create(job) do
+    # The memory as it is at the last moment, here before the VM goes.
+    _copied = MemoryCopy.run(job.memory_copy)
     # A clean stop first: the disks are copied and changed below, and a disk
     # the VM still writes must not be.
     {:ok, _} = Bubble.stop(job.username)
@@ -431,13 +440,27 @@ defmodule MWTClient.Sandbox.Server.Machine do
     moved = Memory.move_in(guest, job.optmem)
     seed = if job.seed?, do: Memory.seed(guest)
 
+    # A VM with no memory of its own takes MWT's copy, when there is one.
+    restored =
+      case {job.seed?, Workspace.locate(job.username)} do
+        {false, {:ok, root}} -> Memory.restore(guest, root)
+        _seeded_or_no_workspace -> :none
+      end
+
     created = if job.record.created_at, do: DateTime.to_iso8601(job.record.created_at), else: ""
     args = [job.record.id, created, job.record.image || "", job.name]
 
     script =
       Msb.run(job.username, Commands.exec(job.name, ["/mnt/mwt/bin/mwt-boot" | args]), 60)
 
-    %{resized: resized, inbox: inbox, moved: moved, seed: seed, script: script}
+    %{
+      resized: resized,
+      inbox: inbox,
+      moved: moved,
+      seed: seed,
+      restored: restored,
+      script: script
+    }
   end
 
   # What a boot did, into the state: the copy of /mnt/mwt the sync goes on
@@ -462,6 +485,19 @@ defmodule MWTClient.Sandbox.Server.Machine do
         _ -> state
       end
 
+    state =
+      case Map.get(booted, :restored, :none) do
+        {:ok, count} ->
+          State.log(state, %{
+            outcome: :vm,
+            summary:
+              "The VM's memory came back from MWT's copy on this machine (#{count} memories)"
+          })
+
+        _ ->
+          state
+      end
+
     errors =
       [
         resize_error(booted.resized),
@@ -469,11 +505,13 @@ defmodule MWTClient.Sandbox.Server.Machine do
           "MWT's files couldn't be put in the VM at /mnt/mwt: " <> booted.inbox.status.error,
         match?({:error, _}, booted.moved) && elem(booted.moved, 1),
         match?({:error, _}, booted.seed) && elem(booted.seed, 1),
+        match?({:error, _}, Map.get(booted, :restored)) && elem(booted.restored, 1),
         script_error(booted.script)
       ]
       |> Enum.filter(&is_binary/1)
 
-    state = state |> Copying.answer_waiters() |> check_image()
+    # A first copy of its memory as soon as it runs (`MemoryCopy`).
+    state = state |> Copying.answer_waiters() |> check_image() |> MemoryCopy.start()
 
     if errors == [],
       do: state,
@@ -544,40 +582,6 @@ defmodule MWTClient.Sandbox.Server.Machine do
       memory_gib: state.settings.memory_gib,
       legacy: legacy
     }
-  end
-
-  @doc """
-  Syncs the running VM's memory, in a task: first a copy of it into the
-  workspace's `from-vm/optmem`, which then comes to this machine, whether
-  or not you have OptMem here; then, when you do, yours copied in, in its
-  place there. With `expect`, the size of the VM's log you reviewed, yours
-  goes in only if the VM noted nothing since.
-  """
-  def sync_memory_task(state, expect \\ nil) do
-    guest = Guest.vm(state.username, state.vm.name)
-    root = ShareSync.root(state)
-    seed? = Memory.host_memory?()
-
-    state
-    |> State.change(:vm, &%{&1.vm | busy: "Syncing the VM's memory…", error: nil})
-    |> State.task(:sync_memory, fn ->
-      exported =
-        if root,
-          do: safely(fn -> Memory.export(guest, memory_export(root)) end),
-          else: {:error, :no_workspace}
-
-      seeded = if seed?, do: safely(fn -> Memory.seed(guest, expect) end), else: :no_memory
-      %{exported: exported, seeded: seeded, root: root}
-    end)
-  end
-
-  @doc "Where a sync puts the VM's memory: the workspace's `from-vm/optmem`."
-  def memory_export(root), do: Path.join(Workspace.from_vm(root), "optmem")
-
-  defp safely(fun) do
-    fun.()
-  rescue
-    error -> {:error, Exception.message(error)}
   end
 
   # What the VM is created with. Changing any of it means recreating the VM;
@@ -775,45 +779,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
     end
   end
 
-  def finished(state, :sync_memory, %{exported: exported, seeded: seeded, root: root}) do
-    state = State.change(state, :vm, &%{&1.vm | busy: nil})
-
-    state =
-      case exported do
-        {:ok, count} ->
-          # On its way here, as at a sync of your shared folders, while
-          # Workspace: write to your machine is on.
-          state
-          |> State.log(%{
-            outcome: :vm,
-            summary: "The VM's memory (#{count} memories) copied to #{memory_export(root)}"
-          })
-          |> ShareSync.request([Workspace.from_vm(root)])
-
-        {:error, :empty} ->
-          state
-
-        {:error, :no_workspace} ->
-          State.log(state, %{
-            outcome: :vm,
-            summary: "The VM's memory wasn't copied out: there is no workspace on this machine"
-          })
-
-        {:error, message} ->
-          state
-          |> State.change(:vm, &%{&1.vm | error: message})
-          |> State.log(%{
-            outcome: :vm,
-            summary: "Copying the VM's memory out failed",
-            details: [EventDetails.section("What failed", [{"Error", {:code, message}}])]
-          })
-      end
-
-    if seeded == :no_memory, do: State.changed(state), else: seed_finished(state, seeded)
-  end
-
-  def finished(state, :sync_memory, other),
-    do: seed_finished(state, {:error, "The memory sync ended: #{inspect(other)}"})
+  def finished(state, :memory_copy, result), do: MemoryCopy.finished(state, result)
 
   def finished(state, {:vm, :start}, {:ok, _output, booted}) do
     state
@@ -1002,50 +968,10 @@ defmodule MWTClient.Sandbox.Server.Machine do
     end
   end
 
-  # How copying yours into the VM's memory went.
-  defp seed_finished(state, result) do
-    case result do
-      {:ok, count} ->
-        state
-        |> State.change(:vm, &%{&1.vm | busy: nil})
-        |> seeded(count)
-        |> State.changed()
-
-      {:error, :moved_on} ->
-        State.change(
-          state,
-          :vm,
-          &%{
-            &1.vm
-            | busy: nil,
-              error:
-                "The VM noted more while you reviewed, so its memory was left as it is. Sync again to see what it added."
-          }
-        )
-
-      {:error, message} ->
-        state
-        |> State.change(
-          :vm,
-          &%{&1.vm | busy: nil, error: message}
-        )
-        |> State.log(%{
-          outcome: :vm,
-          summary: "Copying your memory into the VM failed",
-          details: [EventDetails.section("What failed", [{"Error", {:code, message}}])]
-        })
-    end
-  end
-
   defp seeded(state, nil), do: state
 
   defp seeded(state, count) do
-    state
-    |> State.change(:memory, fn _ ->
-      # The VM's log starts again from yours: nothing in it was added.
-      %{seed_count: count, seeded_at: State.now(), reviewed: count, added: []}
-    end)
-    |> State.log(%{
+    State.log(state, %{
       outcome: :vm,
       summary: "The VM's memory now starts from yours (#{count} memories)",
       details: [EventDetails.section("Memory", [{"Copied from yours", "#{count} memories"}])]

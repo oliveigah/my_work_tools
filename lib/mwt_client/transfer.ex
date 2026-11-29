@@ -27,7 +27,8 @@ defmodule MWTClient.Transfer do
     MWTClient.Diagrams.Transfer,
     MWTClient.Notes.Transfer,
     MWTClient.Flashcards.Transfer,
-    MWTClient.Sandbox.Transfer
+    MWTClient.Sandbox.Transfer,
+    MWTClient.Sandbox.MemoryTransfer
   ]
   @extension ".mwtexport"
 

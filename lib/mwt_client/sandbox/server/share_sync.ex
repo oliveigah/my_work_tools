@@ -690,8 +690,8 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
 
   @doc """
   What the pages show of the workspace: where it is, or why there is none;
-  and each half as `view/1` shows a share, `from_vm`'s status a copy
-  back's.
+  each half as `view/1` shows a share, `from_vm`'s status a copy back's;
+  and MWT's copy of the VM's memory, `optmem`.
   """
   @spec workspace_view(map()) :: map()
   def workspace_view(state) do
@@ -723,6 +723,12 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
             status: with(%{status: status} <- state.copy_back, do: status),
             progress: Map.get(state.sync_progress, from_vm),
             due?: due?.(from_vm)
+          },
+          # MWT's copy of the VM's memory (`MemoryCopy`): its last status.
+          optmem: %{
+            path: Workspace.memory(root),
+            status: with(%{status: status} <- Map.get(state, :memory_copy), do: status),
+            running?: :memory_copy in Map.values(state.tasks)
           }
         }
 

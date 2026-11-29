@@ -391,92 +391,95 @@ defmodule MWTClient.Sandbox.ServerTest do
     assert Sandbox.snapshot(username).vm.busy == nil
   end
 
-  test "the VM's memory is reached through the VM, while it runs", %{username: username} do
-    pid = GenServer.whereis(Store.via(Server, username))
-
-    # Its memory is on its disk: stopped, there is nothing to read or replace.
-    assert Sandbox.vm_memories(username) == {:error, :not_running}
-    assert Sandbox.sync_memory(username) == {:error, :not_running}
-
-    # Running, it is read through msb, which this test hasn't.
-    :sys.replace_state(pid, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
-    assert {:error, "The VM's memory couldn't be read: " <> _} = Sandbox.vm_memories(username)
-
-    # What you reviewed is remembered here, whatever the VM holds.
-    assert :ok = Sandbox.dismiss_memories(username, 2)
-    assert Sandbox.snapshot(username).memory.reviewed == 2
-  end
-
-  test "a review that ended with some refused keeps those added apart: the next offers only the rest",
-       %{username: username} do
-    pid = GenServer.whereis(Store.via(Server, username))
-
-    # The VM, a folder standing in for it, whose memo noted four memories.
-    vm = Path.join(System.tmp_dir!(), "vm-memory-#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf!(vm) end)
-    log = Path.join(vm, "root/.optmem/memory/LOG.txt")
+  # The VM, a folder standing in for it, whose memo noted `count` memories,
+  # and a workspace for MWT's copy.
+  defp memory_vm(username, count) do
+    dir = Path.join(System.tmp_dir!(), "vm-memory-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(dir) end)
+    log = Path.join(dir, "vm/root/.optmem/memory/LOG.txt")
     File.mkdir_p!(Path.dirname(log))
+    File.mkdir_p!(Path.join(dir, "ws"))
 
     File.write!(
       log,
-      Enum.map_join(0..3, &(String.pad_trailing("##{&1} 2026-11-29 note #{&1}", 319) <> "\n"))
+      Enum.map_join(
+        0..(count - 1),
+        &(String.pad_trailing("##{&1} 2026-11-29 note #{&1}", 319) <> "\n")
+      )
     )
 
-    MWTClient.StandIns.put_guest(username, MWTClient.Sandbox.Guest.local(vm))
-    :sys.replace_state(pid, &%{&1 | vm: %{&1.vm | exists?: true, status: :running}})
-
-    assert {:ok, %{entries: entries, upto: 4}} = Sandbox.vm_memories(username)
-    assert Enum.map(entries, & &1.index) == [0, 1, 2, 3]
-
-    # 0 and 2 went in, 1 was refused: 1 and 3 are offered again, never 0 or 2.
-    assert :ok = Server.call(username, {:reviewed, 0, [0, 2]})
-    assert %{reviewed: 0, added: [0, 2]} = Sandbox.snapshot(username).memory
-    assert {:ok, %{entries: entries, upto: 4}} = Sandbox.vm_memories(username)
-    assert Enum.map(entries, & &1.index) == [1, 3]
-
-    # Once the rest went in, all is reviewed: nothing to keep apart.
-    assert :ok = Server.call(username, {:reviewed, 4, [1, 3]})
-    assert %{reviewed: 4, added: []} = Sandbox.snapshot(username).memory
-    assert {:ok, %{entries: []}} = Sandbox.vm_memories(username)
-
-    # And dismissing adds nothing.
-    assert :ok = Sandbox.dismiss_memories(username, 4)
-    assert %{reviewed: 4, added: []} = Sandbox.snapshot(username).memory
+    MWTClient.StandIns.put_guest(username, MWTClient.Sandbox.Guest.local(Path.join(dir, "vm")))
+    Path.join(dir, "ws")
   end
 
-  test "a memory sync's copy of the VM's memory comes here as from-vm does, OptMem here or not",
+  test "while the VM runs, MWT copies its memory into the workspace, and the pages say how it went",
        %{username: username} do
     pid = GenServer.whereis(Store.via(Server, username))
-    root = "/home/someone/mwt-vm"
+    root = memory_vm(username, 2)
+    :ok = Sandbox.subscribe(username)
 
-    # What the sync's task found: the VM's memory copied into from-vm/optmem,
-    # and no OptMem here to copy in.
-    synced = fn exported ->
-      :sys.replace_state(pid, fn state ->
-        %{state | sync_due: nil, vm: %{state.vm | busy: "Syncing the VM's memory…"}}
-        |> Server.Machine.finished(:sync_memory, %{
-          exported: exported,
-          seeded: :no_memory,
-          root: root
-        })
-      end)
+    # Stopped, busy, or with no workspace: nothing is copied.
+    :sys.replace_state(pid, &%{&1 | workspace: {:ok, root}})
+    send(pid, :copy_memory)
+    refute :memory_copy in Map.values(:sys.get_state(pid).tasks)
+
+    :sys.replace_state(
+      pid,
+      &%{&1 | workspace: :none, vm: %{&1.vm | exists?: true, status: :running}}
+    )
+
+    send(pid, :copy_memory)
+    refute :memory_copy in Map.values(:sys.get_state(pid).tasks)
+
+    :sys.replace_state(pid, &%{&1 | workspace: {:ok, root}})
+    send(pid, :copy_memory)
+    assert_receive {:sandbox_changed, :memory_copy}
+
+    assert File.read!(Path.join(root, "optmem/memory/LOG.txt")) =~ "note 1"
+    optmem = Sandbox.snapshot(username).workspace.optmem
+    assert optmem.path == Path.join(root, "optmem")
+    assert %{memories: 2, error: nil} = optmem.status
+    refute optmem.running?
+  end
+
+  test "a copy that fails is logged once, and once more when it goes through; so is a set-aside",
+       %{username: username} do
+    pid = GenServer.whereis(Store.via(Server, username))
+    at = ~U[2026-11-29 22:00:00Z]
+
+    status = %{
+      files: 3,
+      memories: 2,
+      copied_at: at,
+      changed_at: at,
+      error: nil,
+      set_aside: nil,
+      skipped: 0
+    }
+
+    copied = fn status ->
+      :sys.replace_state(
+        pid,
+        &Server.MemoryCopy.finished(&1, {%{brought: %{}, status: status}, nil})
+      )
     end
 
-    state = synced.({:ok, 3})
-    assert state.vm.busy == nil and state.vm.error == nil
-    # Its from-vm is due to come here, as at a sync of your shared folders.
-    assert MapSet.member?(state.sync_due, Path.join(root, "from-vm"))
+    summaries = fn state -> Enum.map(state.recent_events, & &1.summary) end
+    failed = "Copying the VM's memory to this machine failed"
 
-    assert Enum.any?(
-             state.recent_events,
-             &(&1.summary == "The VM's memory (3 memories) copied to #{root}/from-vm/optmem")
+    copied.(status)
+    copied.(%{status | error: "disk full"})
+    state = copied.(%{status | error: "disk full"})
+    assert Enum.count(summaries.(state), &(&1 == failed)) == 1
+
+    state = copied.(status)
+    assert "The VM's memory is copied to this machine again" in summaries.(state)
+
+    state = copied.(%{status | set_aside: "/home/me/mwt-vm/optmem.before-20261129T220000"})
+
+    assert "The VM changed its memory: what MWT's copy held is kept in /home/me/mwt-vm/optmem.before-20261129T220000" in summaries.(
+             state
            )
-
-    # Nothing to copy, or a copy that failed: nothing comes, and a failure says why.
-    assert synced.({:error, :empty}).sync_due == nil
-    state = synced.({:error, "Copying the VM's memory out failed: disk full"})
-    assert state.sync_due == nil
-    assert state.vm.error == "Copying the VM's memory out failed: disk full"
   end
 
   test "a token grant's carriers are the headers its value travels in, authorization unless named",

@@ -129,7 +129,6 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(:locks, %{})
      |> assign(:confirm, nil)
      |> assign(:create_dialog, nil)
-     |> assign(:memory_review, nil)
      |> assign(:name_error, nil)
      |> assign(:filters, %{
        q: "",
@@ -385,7 +384,6 @@ defmodule MWTClientWeb.SandboxLive do
                   proxy={@proxy}
                   tools={@tools}
                   settings={@settings}
-                  memory={@memory}
                   grants={@grants}
                   credentials={@credentials}
                   networks={@networks}
@@ -612,7 +610,6 @@ defmodule MWTClientWeb.SandboxLive do
         memory={@memory}
         created_ref={@created_ref}
       />
-      <Dialogs.memory_review :if={@memory_review} review={@memory_review} />
     </Layouts.app>
     """
   end
@@ -927,92 +924,6 @@ defmodule MWTClientWeb.SandboxLive do
          )}
     end
   end
-
-  # With no OptMem here, nothing joins yours: the sync only copies the VM's
-  # memory out, into the workspace's from-vm.
-  def handle_event("review_memories", _params, %{assigns: %{memory: %{host?: false}}} = socket),
-    do: {:noreply, copy_memory_in(socket, %{size: nil}, 0)}
-
-  def handle_event("review_memories", _params, socket) do
-    case Sandbox.vm_memories(socket.assigns.username) do
-      {:ok, %{entries: entries, upto: upto, more: more, size: size}} ->
-        # What won't fit yours, said before you add anything.
-        limit = MWTClient.Sandbox.Memory.host_limit()
-
-        errors =
-          for entry <- entries,
-              why = MWTClient.Sandbox.Memory.too_long(entry.text, limit),
-              into: %{},
-              do: {entry.index, why}
-
-        review = %{
-          entries: entries,
-          upto: upto,
-          more: more,
-          size: size,
-          limit: limit,
-          picked: nil,
-          texts: %{},
-          errors: errors
-        }
-
-        {:noreply, assign(socket, :memory_review, review)}
-
-      {:error, :not_running} ->
-        {:noreply,
-         put_notice(socket, :info, "Start the VM first",
-           body: "Its memory is on its own disk, reached through the VM while it runs."
-         )}
-
-      {:error, message} ->
-        {:noreply,
-         put_notice(socket, :warning, "The VM's memory couldn't be read", body: message)}
-    end
-  end
-
-  def handle_event("close_review", _params, socket),
-    do: {:noreply, assign(socket, :memory_review, nil)}
-
-  def handle_event("bring_back", params, %{assigns: %{memory_review: %{} = review}} = socket) do
-    choices = Map.get(params, "review", %{})
-    texts = Map.get(choices, "text", %{})
-    # Copying yours in sets aside what the VM noted, so not while some of it
-    # wasn't shown.
-    sync? = review.more == 0
-
-    picked =
-      for index <- Map.get(choices, "pick", []),
-          {index, ""} <- [Integer.parse(index)],
-          entry = Enum.find(review.entries, &(&1.index == index)),
-          do: {entry, String.trim(texts[to_string(index)] || entry.text)}
-
-    # One that doesn't fit yours stops them all, before any goes in.
-    case for {entry, text} <- picked,
-             why = MWTClient.Sandbox.Memory.too_long(text, review[:limit] || 280),
-             do: {entry, text, why} do
-      [] ->
-        bring_back(socket, review, picked, sync?)
-
-      long ->
-        {:noreply,
-         socket
-         |> assign(:memory_review, %{
-           review
-           | picked: MapSet.new(picked, fn {entry, _} -> entry.index end),
-             texts:
-               Map.merge(
-                 review.texts,
-                 Map.new(picked, fn {entry, text} -> {entry.index, text} end)
-               ),
-             errors: Map.new(long, fn {entry, _, why} -> {entry.index, why} end)
-         })
-         |> put_notice(:warning, "#{length(long)} too long for your memory",
-           body: "Nothing was added or copied: shorten each one marked, or untick it."
-         )}
-    end
-  end
-
-  def handle_event("bring_back", _params, socket), do: {:noreply, socket}
 
   def handle_event("pick_duration", %{"id" => id, "minutes" => minutes}, socket) do
     {:noreply, update(socket, :durations, &Map.put(&1, id, parse_duration(minutes)))}
@@ -4414,99 +4325,6 @@ defmodule MWTClientWeb.SandboxLive do
   # Types start unnamed; a preset suggests its own name.
   defp preset_name(%{id: id}) when id in [:token, :network, :saved_command], do: ""
   defp preset_name(%{name: name}), do: name
-
-  # The memories ticked in the review join yours; with `sync?`, yours is
-  # then copied into the VM. A text memo refuses stays in the review, with
-  # its reason, and nothing is copied.
-  defp bring_back(socket, review, picked, sync?) do
-    results =
-      Sandbox.bring_back(
-        socket.assigns.username,
-        Enum.map(picked, fn {entry, text} -> {entry.index, text} end),
-        review.upto
-      )
-
-    failed =
-      for {{entry, text}, {:error, message}} <- Enum.zip(picked, results),
-          do: {entry, text, message}
-
-    added = length(picked) - length(failed)
-
-    cond do
-      failed == [] and sync? ->
-        socket = assign(socket, :memory_review, %{review | entries: []})
-        {:noreply, copy_memory_in(socket, review, added)}
-
-      failed == [] ->
-        {:noreply,
-         socket
-         |> assign(:memory_review, nil)
-         |> refresh()
-         |> memory_review_notice(added)}
-
-      true ->
-        added_indexes =
-          MapSet.new(for {{entry, _}, :ok} <- Enum.zip(picked, results), do: entry.index)
-
-        review = %{
-          review
-          | entries: Enum.reject(review.entries, &MapSet.member?(added_indexes, &1.index)),
-            picked: MapSet.new(failed, fn {entry, _, _} -> entry.index end),
-            texts: Map.new(failed, fn {entry, text, _} -> {entry.index, text} end),
-            errors: Map.new(failed, fn {entry, _, message} -> {entry.index, message} end)
-        }
-
-        {:noreply,
-         socket
-         |> assign(:memory_review, review)
-         |> put_notice(:warning, "#{length(failed)} not added",
-           body:
-             "memo refused them; see each one. #{added} went in. Nothing was copied into the VM."
-         )}
-    end
-  end
-
-  defp memory_review_notice(socket, 0), do: put_notice(socket, :success, "Review saved")
-
-  defp memory_review_notice(socket, added) do
-    put_notice(socket, :success, "#{added} added to your memory",
-      body: "Your next agent session will be asked to summarize them."
-    )
-  end
-
-  # The VM's memory out, into the workspace's from-vm, then yours into the
-  # VM when you have OptMem, unless it noted more since the review read its
-  # log.
-  defp copy_memory_in(socket, review, added) do
-    added_words = if added > 0, do: "#{added} added to your memory; ", else: ""
-
-    yours =
-      if socket.assigns.memory.host?,
-        do: ", then yours into the VM",
-        else: ". OptMem isn't installed here, so nothing of yours goes in"
-
-    case Sandbox.sync_memory(socket.assigns.username, review.size) do
-      :ok ->
-        socket
-        |> assign(:memory_review, nil)
-        |> refresh()
-        |> put_notice(:success, "Syncing the VM's memory",
-          body:
-            added_words <>
-              "the VM's is being copied to ~/mwt-vm/from-vm/optmem#{yours}."
-        )
-
-      {:error, :not_running} ->
-        put_notice(socket, :warning, "The VM isn't running",
-          body: added_words <> "start it, then sync again to copy yours in."
-        )
-
-      {:error, :busy} ->
-        put_notice(socket, :info, "The VM is busy; try again in a moment",
-          body: added_words <> "nothing was copied into the VM yet."
-        )
-    end
-  end
 
   defp default_uses(nil), do: :ask
   defp default_uses(grant), do: Grant.default_uses(grant)

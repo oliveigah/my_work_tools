@@ -491,7 +491,6 @@ defmodule MWTClient.Sandbox.Server.State do
       snapshots: state.snapshots,
       projects: state.projects,
       handoff_seq: state.handoff_seq,
-      memory: state.memory,
       firewall: Map.get(state, :firewall),
       reading: Map.get(state, :reading),
       checks: Map.get(state, :checks, %{})
@@ -575,6 +574,9 @@ defmodule MWTClient.Sandbox.Server.State do
       # {path, {size, mtime}}.
       workspace: :none,
       copy_back: nil,
+      # MWT's copy of the VM's memory in it: what it knows of it, nil before
+      # the first copy (`MWTClient.Sandbox.Server.MemoryCopy`).
+      memory_copy: nil,
       workspace_released: MapSet.new(),
       # The VM's copy of /mnt/mwt (`MWTClient.Sandbox.Server.Copying`): what
       # MWT knows of it, whether a change is still to be copied, and who

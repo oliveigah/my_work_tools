@@ -39,7 +39,8 @@ defmodule MWTClient.TransferTest do
                 %{summary: "No diagrams"},
                 %{summary: "No notes"},
                 %{summary: "No flash cards"},
-                %{summary: "0 grants, 0 credentials"}
+                %{summary: "0 grants, 0 credentials"},
+                %{summary: "No memory"}
               ]
             }} = Transfer.read(username, path)
   end
@@ -79,7 +80,8 @@ defmodule MWTClient.TransferTest do
              %{label: "Diagrams", summary: "No diagrams"},
              %{label: "Notes", summary: "No notes"},
              %{label: "Flash cards", summary: "No flash cards"},
-             %{label: "Agent sandbox grants", summary: "0 grants, 0 credentials"}
+             %{label: "Agent sandbox grants", summary: "0 grants, 0 credentials"},
+             %{label: "The VM's memory", summary: "No memory"}
            ] = plan.sections
 
     assert :ok = Transfer.import(other, plan, :merge)
@@ -139,7 +141,8 @@ defmodule MWTClient.TransferTest do
                 %{summary: "No diagrams"},
                 %{summary: "No notes"},
                 %{summary: "No flash cards"},
-                %{summary: "0 grants, 0 credentials"}
+                %{summary: "0 grants, 0 credentials"},
+                %{summary: "No memory"}
               ]
             }} = Transfer.read(username, path)
   end
@@ -156,7 +159,14 @@ defmodule MWTClient.TransferTest do
     other = also_unlock("someone-else")
     {:ok, plan} = Transfer.read(other, path, password: password)
 
-    assert [_requests, %{label: "Diagrams", summary: "1 diagram"}, _notes, _cards, _sandbox] =
+    assert [
+             _requests,
+             %{label: "Diagrams", summary: "1 diagram"},
+             _notes,
+             _cards,
+             _sandbox,
+             _memory
+           ] =
              plan.sections
 
     assert :ok = Transfer.import(other, plan, :merge)
@@ -179,7 +189,7 @@ defmodule MWTClient.TransferTest do
     other = also_unlock("someone-else")
     {:ok, plan} = Transfer.read(other, path, password: password)
 
-    assert [_requests, _diagrams, %{label: "Notes", summary: "1 note"}, _cards, _sandbox] =
+    assert [_requests, _diagrams, %{label: "Notes", summary: "1 note"}, _cards, _sandbox, _memory] =
              plan.sections
 
     assert :ok = Transfer.import(other, plan, :merge)

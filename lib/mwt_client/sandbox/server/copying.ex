@@ -14,8 +14,8 @@ defmodule MWTClient.Sandbox.Server.Copying do
   `/mnt/mwt` holds for it. So the channel holds that answer until the copy
   under way, if any, has ended (`await/2`): never more than a few seconds.
 
-  VM lifecycle tasks also wait here for both kinds of file copy (shared
-  folders and `/mnt/mwt`) to end. A stop shuts down the old VM first, then
+  VM lifecycle tasks also wait here for every kind of file copy (shared
+  folders, `/mnt/mwt` and MWT's copy of the VM's memory) to end. A stop shuts down the old VM first, then
   drains its copies; a start or recreate cannot launch the next VM until
   they finish. The lifecycle task already marks the VM busy, preventing
   new copies from starting while it waits.
@@ -56,7 +56,7 @@ defmodule MWTClient.Sandbox.Server.Copying do
   end
 
   defp active?(state),
-    do: Enum.any?(state.tasks, fn {_ref, task} -> task in [:sync, :sync_inbox] end)
+    do: Enum.any?(state.tasks, fn {_ref, task} -> task in [:sync, :sync_inbox, :memory_copy] end)
 
   @doc """
   Starts a copy of what changed, unless one is under way: `inbox_due` then

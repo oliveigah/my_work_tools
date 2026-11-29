@@ -189,6 +189,8 @@ network card, which msb doesn't offer.
 - **The workspace** (`~/mwt-vm`) moves files that aren't code, in two
   halves each written by one side only: `to-vm/` is yours; `from-vm/` is
   the VM's, copied out as plain read-only files, nothing executable.
+  Beside them, `optmem/` is MWT's copy of the VM's memory, kept, never
+  shown in the VM.
 - **The image is three layers:** MWT's base (Ubuntu, and what MWT runs in
   the VM), your layer, versioned, and MWT's final layer, which checks that
   what MWT needs survived yours. Built here with podman, nothing
@@ -523,16 +525,24 @@ the VM                           your machine                  a Git server
   writes, so the boot script knows no agent.
 - **Agents' memory is OptMem, MWT's own copy.** One file, vendored at
   the commit `scripts/optmem.pin` names (`mix optmem.update` moves it), so
-  the VM needs nothing of this machine. A sync copies the VM's memory,
-  under memo's lock, into the workspace's `from-vm/optmem`, which comes
-  here as `from-vm` does, whether or not you have OptMem; yours, when you
-  do, takes what you tick from the VM's notes and is then copied in. A
-  note joins yours as the VM wrote it, with no mark: one about the VM
-  says so itself. The VM's memory takes notes as long as yours does, set
-  at each boot and by each copy of yours, and the review says before you
-  add anything which won't fit. It is
-  a feature, on unless you turn it off: off, the VM gets no `memo` and the
-  instructions say nothing of it, and what agents noted stays.
+  the VM needs nothing of this machine. It is a feature, on unless you
+  turn it off: off, the VM gets no `memo` and the instructions say nothing
+  of it, and what agents noted stays.
+- **The VM's memory is its own, and MWT keeps a copy of it here.** Its
+  `~/.optmem` is on a disk of its own; MWT copies it to the workspace's
+  `optmem/` every minute while the VM runs and before it stops or is made
+  again, summaries and all, so nothing is compressed twice. Agents aren't
+  told: keeping it is MWT's work. The copy only ever gains: a file that
+  grew takes its new bytes, one changed otherwise is set aside first
+  (`optmem.before-…`), and one the VM removed stays. A VM whose memory is
+  empty takes the copy at boot, which is how it survives a lost disk or a
+  new machine, and exports carry it. Your own memory is none of it: MWT
+  never merges the two (that is yours to do, outside MWT, from the plain
+  files), and reads yours only when you ask a VM to start from it.
+  *Not chosen:* syncing the two memories. Each sync replaced the VM's
+  summaries with your machine's, which lag, so the VM compressed the same
+  memories again after every one; and its notes joined yours only through
+  a review.
 - **`priv/sandbox/agents.md` every session; a guide when a task needs
   one** (`priv/sandbox/guides/`, `mwt help TOPIC`). What agents read
   costs tokens on every turn, so both have byte budgets that

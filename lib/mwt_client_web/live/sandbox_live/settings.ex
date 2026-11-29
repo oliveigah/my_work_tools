@@ -1171,7 +1171,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         </span>
       </:tag>
       <:help>
-        MWT's own copy of OptMem, at that commit, whatever this machine has. Off, the VM gets no memo and agents aren't told of it; what they noted stays.
+        MWT's own copy of OptMem, at that commit, whatever this machine has. Off, the VM gets no memo and agents aren't told of it; what they noted stays, on its disk and in ~/mwt-vm/optmem.
       </:help>
       <:control>
         <.form_switch id="optmem" field={@form[:optmem]} labelledby="settings-optmem-label" />

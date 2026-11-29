@@ -62,7 +62,8 @@ defmodule MWTClientWeb.TransferLiveTest do
                 %{summary: "No diagrams"},
                 %{summary: "No notes"},
                 %{summary: "No flash cards"},
-                %{summary: "0 grants, 0 credentials"}
+                %{summary: "0 grants, 0 credentials"},
+                %{summary: "No memory"}
               ]
             }} = Transfer.read(username, path)
   end

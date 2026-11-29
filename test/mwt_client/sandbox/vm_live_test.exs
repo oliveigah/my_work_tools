@@ -574,21 +574,35 @@ defmodule MWTClient.Sandbox.VMLiveTest do
     # the disk, once, and the folder is kept aside.
     write_memory(Path.join(folders.optmem, "memory"), ["kept here"])
     assert Memory.move_in(guest, folders.optmem) == :moved
-    assert {:ok, %{entries: [%{text: "kept here"}], upto: 1, size: 320}} = Memory.fetch(guest, 0)
+    assert {:ok, "1\n"} = exec.("grep -c 'kept here' /root/.optmem/memory/LOG.txt")
     assert Memory.move_in(guest, folders.optmem) == :none
 
-    # Yours replaces it under memo's lock there, unless it noted more since.
+    # MWT's copy of it, here: what the VM's ~/.optmem holds, read under
+    # memo's lock there, never memo itself.
+    ws = Path.join(System.tmp_dir!(), "vm-ws-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(ws)
+    on_exit(fn -> File.rm_rf!(ws) end)
+    assert {%{status: %{memories: 1, error: nil}} = known, nil} = Memory.copy_out(guest, ws, nil)
+    assert File.read!(Path.join(ws, "optmem/memory/LOG.txt")) =~ "kept here"
+    refute File.exists?(Path.join(ws, "optmem/memo"))
+
+    # Yours replaces it under memo's lock there, the VM's moved aside, and
+    # the copy here keeps what it held.
     mine = Path.join(System.tmp_dir!(), "vm-mine-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf!(mine) end)
     write_memory(mine, ["one of mine", "another of mine"])
-    assert {:error, :moved_on} = Memory.seed(guest, 0, mine)
-    assert {:ok, 2} = Memory.seed(guest, 320, mine)
-
-    assert {:ok, %{entries: [_, %{text: "another of mine"}], upto: 2}} =
-             Memory.fetch(guest, 0)
-
+    assert {:ok, 2} = Memory.seed(guest, mine)
+    assert {:ok, "1\n"} = exec.("grep -c 'another of mine' /root/.optmem/memory/LOG.txt")
     assert {:ok, aside} = exec.("cat /root/.optmem/memory.before-*/LOG.txt")
     assert aside =~ "kept here"
+
+    assert {%{status: %{memories: 2, set_aside: set_aside}}, nil} =
+             Memory.copy_out(guest, ws, known)
+
+    assert File.read!(Path.join(set_aside, "memory/LOG.txt")) =~ "kept here"
+
+    # A VM with a memory of its own keeps it.
+    assert Memory.restore(guest, ws) == :none
 
     ## A project: its clone, a task in a slot, a handoff back, through msb's pipe
 
@@ -941,26 +955,6 @@ defmodule MWTClient.Sandbox.VMLiveTest do
 
     assert {:ok, "README.txt\n"} = exec.("ls -A #{projects}")
     assert {:ok, "beside the repositories\n"} = exec.("cat #{projects}/README.txt")
-
-    # The VM's memory synced as the pages do it: what it noted since, then
-    # yours copied in, while it runs. Yours is a test one here.
-    if Memory.host_memo() do
-      mine = Path.join(System.tmp_dir!(), "vm-mine-#{System.unique_integer([:positive])}")
-      write_memory(mine, ["one of mine"])
-      System.put_env("MEMORY_DIR", mine)
-
-      on_exit(fn ->
-        System.delete_env("MEMORY_DIR")
-        File.rm_rf!(mine)
-      end)
-
-      assert {:ok, %{size: size}} = Sandbox.vm_memories(username)
-      assert :ok = Sandbox.sync_memory(username, size)
-      wait_vm(username, :running)
-      assert %{seed_count: 1, reviewed: 1} = Sandbox.snapshot(username).memory
-      assert {:ok, %{entries: [], upto: 1}} = Sandbox.vm_memories(username)
-      assert {:ok, "1\n"} = exec.("grep -c 'one of mine' /root/.optmem/memory/LOG.txt")
-    end
 
     # `mwt vm`, and the line an interactive login shell prints.
     assert {:ok, said} = exec.("/mnt/mwt/bin/mwt vm")

@@ -2,7 +2,8 @@ defmodule MWTClientWeb.SandboxLive.Overview do
   @moduledoc """
   The overview: the VM and its controls, its resources (`Monitor`), its
   servers open on this machine (`Servers`), what is shared right now, the
-  VM's memory and the latest activity, on one screen. What waits for you is
+  workspace with MWT's copy of the VM's memory, and the latest activity, on
+  one screen. What waits for you is
   a count here, and the Approvals page itself.
   """
   use MWTClientWeb, :html
@@ -18,7 +19,6 @@ defmodule MWTClientWeb.SandboxLive.Overview do
   attr :proxy, :map, required: true
   attr :tools, :map, required: true
   attr :settings, :any, required: true
-  attr :memory, :map, required: true
   attr :grants, :list, required: true
   attr :credentials, :list, default: [], doc: "the credentials grants are over"
   attr :networks, :list, default: [], doc: "the networks grants are over, the Internet included"
@@ -379,8 +379,6 @@ defmodule MWTClientWeb.SandboxLive.Overview do
         <.shares_card shares={@settings.shares} sync={@sync} vm={@vm} now={@now} />
 
         <.workspace_card workspace={@workspace} vm={@vm} now={@now} />
-
-        <.memory_card memory={@memory} vm={@vm} />
       </div>
     </div>
     """
@@ -481,7 +479,7 @@ defmodule MWTClientWeb.SandboxLive.Overview do
     ~H"""
     <.card id="overview-workspace" title="Workspace" body_class="">
       <:help>
-        A folder to move files between the VM and this machine, at the same path on both sides. to-vm is yours: what your commands leave there, the VM reads. from-vm is what agents leave for you, copied here read-only. Both sync with your shared folders.
+        A folder to move files between the VM and this machine, at the same path on both sides. to-vm is yours: what your commands leave there, the VM reads. from-vm is what agents leave for you, copied here read-only. Both sync with your shared folders. Beside them, optmem is MWT's copy of the VM's memory, here only: every minute while the VM runs and before it stops, MWT copies what changed in its ~/.optmem, and never loses what it copied. A VM whose memory is empty starts from it, and exports carry it.
       </:help>
       <:actions>
         <button
@@ -608,56 +606,74 @@ defmodule MWTClientWeb.SandboxLive.Overview do
                 </p>
               </div>
             </li>
+            <.memory_copy_row optmem={@workspace[:optmem]} running?={@running?} now={@now} />
           </ul>
       <% end %>
     </.card>
     """
   end
 
-  attr :memory, :map, required: true
-  attr :vm, :any, required: true
+  attr :optmem, :map, default: nil
+  attr :running?, :boolean, required: true
+  attr :now, DateTime, required: true
 
-  # The VM's OptMem and the round trip with yours, for the end of a
-  # session. Whether agents get a memory at all is Settings' Agent memory.
-  defp memory_card(assigns) do
+  # MWT's copy of the VM's memory, in the workspace: when it was last
+  # copied, and what went wrong, said until a copy goes through.
+  defp memory_copy_row(assigns) do
+    assigns = assign(assigns, :status, assigns.optmem && assigns.optmem.status)
+
     ~H"""
-    <.card id="overview-memory" title="Memory">
-      <:help>
-        The VM has its own OptMem, at /root/.optmem, on a disk of its own, and recreating the VM keeps it. Syncing, while the VM runs, copies it to ~/mwt-vm/from-vm/optmem on this machine (while Workspace: write to your machine is on). With OptMem here, it also shows what the VM noted since the last sync: what you tick joins your memory, then yours is copied into the VM, replacing what it remembers there (moved aside in the VM, not deleted). The copy holds every memory you have, work ones included.
-      </:help>
-      <:actions>
-        <.link
-          patch={~p"/tools/sandbox/settings"}
-          class="text-[11px] text-accent hover:underline"
-        >
-          Agent memory in Settings
-        </.link>
-      </:actions>
-      <%= if @memory.host? do %>
-        <p id="overview-memory-state" class="text-xs leading-5 text-muted">
-          <%= if @memory.seeded_at do %>
-            Last copied from yours ({@memory.seed_count} memories) on {Calendar.strftime(
-              @memory.seeded_at,
-              "%b %-d, %H:%M"
-            )} UTC.
-          <% else %>
-            Its own, never copied from yours.
+    <li
+      :if={@optmem}
+      id="overview-workspace-optmem"
+      class="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-hover/30"
+    >
+      <.icon name="hero-archive-box" class="size-4 shrink-0 text-faint" />
+      <div class="min-w-0 flex-1">
+        <p class="text-xs font-medium text-ink">
+          optmem <span class="font-normal text-faint">· the VM's memory, MWT keeps it</span>
+        </p>
+        <p id="overview-workspace-optmem-state" class="flex min-w-0 text-[10px] leading-4">
+          <%= cond do %>
+            <% @optmem.running? -> %>
+              <span class="truncate text-accent">Copying…</span>
+            <% @status && @status.memories -> %>
+              <span class="truncate text-muted">
+                {memories_words(@status.memories)} · copied {ago(@status.copied_at, @now)}
+              </span>
+            <% @status -> %>
+              <span class="truncate text-muted">
+                No memory yet · looked {ago(@status.copied_at, @now)}
+              </span>
+            <% @running? -> %>
+              <span class="truncate text-faint">Not copied yet</span>
+            <% true -> %>
+              <span class="truncate text-faint">Copied while the VM runs</span>
           <% end %>
         </p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <.memory_sync_button id="overview-memory-sync" vm={@vm} host={true} />
-        </div>
-      <% else %>
-        <p id="overview-memory-state" class="text-xs leading-5 text-muted">
-          OptMem isn't installed on this machine. The VM keeps its own memory all the same: syncing copies it to ~/mwt-vm/from-vm/optmem, and nothing of yours goes in.
+        <p
+          :if={@status && @status.error}
+          id="overview-workspace-optmem-error"
+          class="text-[10px] leading-4 break-words text-bad"
+          title={@status.error}
+        >
+          {@status.error}
         </p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <.memory_sync_button id="overview-memory-sync" vm={@vm} host={false} />
-        </div>
-      <% end %>
-    </.card>
+        <p
+          :if={@status && @status.set_aside}
+          id="overview-workspace-optmem-aside"
+          class="truncate text-[10px] leading-4 text-warn-strong"
+          title={@status.set_aside}
+        >
+          The VM changed its memory; what the copy held before is in {Path.basename(@status.set_aside)}.
+        </p>
+      </div>
+    </li>
     """
   end
+
+  defp memories_words(1), do: "1 memory"
+  defp memories_words(count), do: "#{count} memories"
 
   # What the image check found, when it found the VM's image damaged.
   # What is shared now, by resource: each resource some grant that is on

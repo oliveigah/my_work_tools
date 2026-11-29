@@ -3,9 +3,8 @@ defmodule MWTClient.Sandbox.Workspace do
   The workspace: a folder of yours that MWT makes for the identity's VM,
   an inbox and outbox for files that aren't a project's code. An agent
   leaves a file a program of yours reads; a script of yours leaves its
-  result for the agent to fetch. It moves files, nothing more: whoever put
-  a file there removes it once it served, and MWT keeps nothing there for
-  any time.
+  result for the agent to fetch. Its halves move files, nothing more:
+  whoever put a file there removes it once it served.
 
   On this machine, `~/mwt-vm` (`ensure/1`), at the same path in the VM,
   and named on both sides by `MWT_WORKSPACE` (`variable/0`). Two halves,
@@ -21,10 +20,13 @@ defmodule MWTClient.Sandbox.Workspace do
       (`MWTClient.Sandbox.CopyBack`) under the grant *Workspace: write to
       your machine*, read-only here.
 
-  Beside them, MWT's own: `.mwt-workspace` (`marker/1`), which holds the
-  identity's id, since MWT uses only a folder it made; `.trackerignore`,
-  which keeps GNOME's indexer out; and `.mwt-incoming` (`stage/1`), where
-  a copy back stages files before they move into `from-vm/`.
+  Beside them, MWT's own: `optmem/` (`memory/1`), its copy of the VM's
+  memory, kept for good, on this machine only
+  (`MWTClient.Sandbox.Memory`); `.mwt-workspace` (`marker/1`), which holds
+  the identity's id, since MWT uses only a folder it made;
+  `.trackerignore`, which keeps GNOME's indexer out; and `.mwt-incoming`
+  (`stage/1`), where a copy back stages files before they move into
+  `from-vm/`.
 
   In the VM, `~/mwt-vm` itself is read-only (`arrange/2`), so a file left
   anywhere else in it fails at once instead of never travelling.
@@ -61,6 +63,13 @@ defmodule MWTClient.Sandbox.Workspace do
   @doc "The VM's half: what the VM writes and your machine reads."
   @spec from_vm(Path.t()) :: Path.t()
   def from_vm(root), do: Path.join(root, "from-vm")
+
+  @doc """
+  MWT's copy of the VM's memory (`MWTClient.Sandbox.Memory`), beside the
+  halves: written by MWT alone, never by a copy back.
+  """
+  @spec memory(Path.t()) :: Path.t()
+  def memory(root), do: Path.join(root, "optmem")
 
   @doc "Where a copy back stages files on this machine, beside the halves."
   @spec stage(Path.t()) :: Path.t()

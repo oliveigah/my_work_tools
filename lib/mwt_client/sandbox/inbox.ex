@@ -144,14 +144,13 @@ defmodule MWTClient.Sandbox.Inbox do
     put_changed(dir, "bin/mwt-boot", priv("mwt-boot"), 0o755)
 
     # MWT's own OptMem, while it is on: nothing of this machine's.
-    if Keyword.get(opts, :optmem, true) do
-      put_changed(dir, "bin/memo", Files.read!(Memory.vm_memo()), 0o755)
-      # The VM's memories take what yours do, so each fits yours.
-      put_changed(dir, "optmem-entry-chars", "#{Memory.host_limit()}\n")
-    else
-      drop(dir, "bin/memo")
-      drop(dir, "optmem-entry-chars")
-    end
+    if Keyword.get(opts, :optmem, true),
+      do: put_changed(dir, "bin/memo", Files.read!(Memory.vm_memo()), 0o755),
+      else: drop(dir, "bin/memo")
+
+    # The longest memory the VM's took, from an older MWT that matched it
+    # to yours: the VM's memory is its own now.
+    drop(dir, "optmem-entry-chars")
 
     # An ACP shell MWT no longer has, which an older MWT put here.
     drop(dir, "bin/mwt-acp")

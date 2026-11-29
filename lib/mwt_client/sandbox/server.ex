@@ -55,8 +55,8 @@ defmodule MWTClient.Sandbox.Server do
 
   It also keeps the image's builds and the copies of the VM's Home disk, as
   many as their retention rules say (`MWTClient.Storage.Retention`), the projects, their mirrors and the
-  handoffs agents send, and how
-  far the VM's memory was seeded and reviewed.
+  handoffs agents send. Its copy of the VM's memory is on this machine,
+  in the workspace (`MWTClient.Sandbox.Server.MemoryCopy`).
 
   Slow work (`msb`, podman, copying disks, minting tokens, git) runs outside
   this process, so the pages and the proxy never wait on it. Only
@@ -118,6 +118,7 @@ defmodule MWTClient.Sandbox.Server do
     Kept,
     Locks,
     Machine,
+    MemoryCopy,
     Running,
     ShareSync,
     State,
@@ -135,6 +136,9 @@ defmodule MWTClient.Sandbox.Server do
   # case a change of theirs went unsent (`Copying`). Your shared folders
   # are synced only when asked (`ShareSync`).
   @inbox_every 3_000
+  # MWT's copy of the VM's memory is brought up to date this often
+  # (`MemoryCopy`).
+  @memory_copy_every 60_000
   # A mirror that failed is tried again this often, unless your branch moves.
   @mirror_retry_seconds 60
   @kill_after_ms 5_000
@@ -284,13 +288,6 @@ defmodule MWTClient.Sandbox.Server do
         # The numbers already given, even one whose saving of this state
         # didn't happen before MWT stopped: its record is kept apart.
         handoff_seq: max(saved[:handoff_seq] || 0, HandoffRecords.max_id(username)),
-        # Kept before `added` was, a memory's state has none.
-        memory:
-          Map.put_new(
-            saved[:memory] || %{seed_count: nil, seeded_at: nil, reviewed: 0},
-            :added,
-            []
-          ),
         folders: folders,
         host: %{facts: HostInfo.facts(), tools: nil, probed_at: nil, probing?: false},
         build: nil,
@@ -347,6 +344,7 @@ defmodule MWTClient.Sandbox.Server do
       {:ok, _} = :timer.send_interval(@poll_every, :poll)
       {:ok, _} = :timer.send_interval(@mirror_every, :mirror)
       {:ok, _} = :timer.send_interval(@inbox_every, :sync_inbox)
+      {:ok, _} = :timer.send_interval(@memory_copy_every, :copy_memory)
       {:ok, state, {:continue, :check}}
     else
       {:ok, state}
@@ -516,7 +514,7 @@ defmodule MWTClient.Sandbox.Server do
        projects: Enum.map(state.projects, &Project.upgrade/1),
        mirror: state.mirror,
        waiting_handoffs: state.waiting_handoffs,
-       memory: Map.put(state.memory, :host?, Memory.host_memory?()),
+       memory: %{host?: Memory.host_memory?()},
        folders: state.folders,
        proxy: state.proxy,
        tools: %{
@@ -812,27 +810,6 @@ defmodule MWTClient.Sandbox.Server do
     end
   end
 
-  defp answer(:memory, _from, state) do
-    from = max(state.memory.seed_count || 0, state.memory.reviewed)
-
-    {:reply,
-     Map.merge(state.memory, %{
-       from: from,
-       vm: %{name: state.vm.name, running?: state.vm.status == :running}
-     }), state}
-  end
-
-  # The VM's memory is on its disk: reached through the VM, while it runs.
-  # It is copied out with or without OptMem here; yours goes in only if you
-  # have it.
-  defp answer({:sync_memory, expect}, _from, state) do
-    cond do
-      state.vm.busy -> {:reply, {:error, :busy}, state}
-      state.vm.status != :running -> {:reply, {:error, :not_running}, state}
-      true -> {:reply, :ok, Machine.sync_memory_task(state, expect)}
-    end
-  end
-
   # The channel, before telling an agent a grant is on: once /mnt/mwt in
   # the VM has what changed.
   defp answer(:inbox_copied, from, state), do: {:noreply, Copying.await(state, from)}
@@ -841,38 +818,6 @@ defmodule MWTClient.Sandbox.Server do
   # Its busy flag/task prevents new copies; existing ones must finish
   # before any command can reach a replacement VM under the same name.
   defp answer(:copies_idle, from, state), do: {:noreply, Copying.await_idle(state, from)}
-
-  # A review's end: everything up to `upto` seen, and `added`, the
-  # positions of the VM's memories that joined yours. One that ended with
-  # some refused says `upto` 0: those added are kept apart, so the next
-  # review doesn't offer them again; past the position, none is needed.
-  defp answer({:reviewed, upto, added}, _from, state) do
-    state =
-      state
-      |> State.change(:memory, fn state ->
-        reviewed = max(state.memory.reviewed, upto)
-
-        kept =
-          (Map.get(state.memory, :added, []) ++ added)
-          |> Enum.uniq()
-          |> Enum.filter(&(&1 >= reviewed))
-          |> Enum.sort()
-
-        state.memory |> Map.put(:reviewed, reviewed) |> Map.put(:added, kept)
-      end)
-      |> State.changed()
-
-    state =
-      if added != [],
-        do:
-          State.log(state, %{
-            outcome: :vm,
-            summary: "#{length(added)} of the VM's memories added to yours"
-          }),
-        else: state
-
-    {:reply, :ok, state}
-  end
 
   defp answer({:turn_on, id, minutes, uses}, _from, state) when uses in [:ask, :all] do
     case Enum.find(state.grants, &(&1.id == id)) do
@@ -1733,7 +1678,12 @@ defmodule MWTClient.Sandbox.Server do
         {:reply, :ok, ShareSync.request(state, :all)}
 
       root ->
-        {:reply, :ok, ShareSync.request(state, [Workspace.to_vm(root), Workspace.from_vm(root)])}
+        state =
+          state
+          |> ShareSync.request([Workspace.to_vm(root), Workspace.from_vm(root)])
+          |> MemoryCopy.start()
+
+        {:reply, :ok, state}
     end
   end
 
@@ -2269,6 +2219,9 @@ defmodule MWTClient.Sandbox.Server do
       {:noreply, state}
     end
   end
+
+  # MWT's copy of the VM's memory is due (`MemoryCopy`).
+  defp info(:copy_memory, state), do: {:noreply, MemoryCopy.start(state)}
 
   # MWT's own files changed: their copy in the VM follows within moments.
   defp info(:sync_inbox, state), do: {:noreply, Copying.start(state)}
