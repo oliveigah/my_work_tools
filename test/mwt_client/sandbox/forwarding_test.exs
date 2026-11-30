@@ -6,7 +6,7 @@ defmodule MWTClient.Sandbox.ForwardingTest do
   alias MWTClient.FakeTunnel
   alias MWTClient.Sandbox
   alias MWTClient.Sandbox.{Channel, Forwarder, Ports, Server}
-  alias MWTClient.Sandbox.Server.State
+  alias MWTClient.Sandbox.Server.{Forwarding, State}
   alias MWTClient.Vault.Store
 
   setup do
@@ -111,6 +111,34 @@ defmodule MWTClient.Sandbox.ForwardingTest do
 
     vm(server, :running)
     assert_receive {:tunnel, :forward, _address, 4102, "127.0.0.1"}
+  end
+
+  # Its status reads running throughout: once a tunnel to the VM that went
+  # dropped every connection it was given until its first one ended it.
+  test "a VM made again gets a tunnel of its own", %{username: username, server: server} do
+    vm(server, :running)
+    assert_receive {:tunnel, :open, first, _opts}
+    report = FakeTunnel.report([{"127.0.0.1", 4103, "beam.smp"}])
+    assert {0, "ok"} = Channel.answer("ports", %{"report" => report}, username)
+    assert_receive {:tunnel, :forward, _address, 4103, "127.0.0.1"}
+
+    # What `Machine.create/3` does: the work in a task, the VM still running.
+    task = make_ref()
+
+    :sys.replace_state(server, fn state ->
+      Forwarding.sync(%{state | tasks: Map.put(state.tasks, task, {:vm, :create})})
+    end)
+
+    assert_receive {:tunnel, :close, ^first}
+    assert %{status: :off, ports: []} = ports(username)
+
+    # The task is done before the VM's record says the new VM runs.
+    :sys.replace_state(server, fn state ->
+      State.change(%{state | tasks: Map.delete(state.tasks, task)}, :vm, & &1.vm)
+    end)
+
+    assert_receive {:tunnel, :open, second, _opts}
+    assert second != first
   end
 
   test "a forwarder that crashes is started again", %{username: username, server: server} do

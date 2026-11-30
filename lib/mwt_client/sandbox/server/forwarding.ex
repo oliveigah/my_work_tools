@@ -45,9 +45,13 @@ defmodule MWTClient.Sandbox.Server.Forwarding do
   """
   def sync(state) do
     # Not while the firewall holds the VM isolated: its servers stay in it.
+    # Nor while the VM is made again, which its status doesn't show: the
+    # tunnel reaches the VM that goes, and dropped every connection it was
+    # given until its first one ended it.
     wanted? =
       enabled?() and state.vm.status == :running and
-        not MWTClient.Sandbox.Server.Firewall.isolated?(state)
+        not MWTClient.Sandbox.Server.Firewall.isolated?(state) and
+        {:vm, :create} not in Map.values(state.tasks)
 
     cond do
       wanted? and is_nil(state.forwarder) -> start(state)

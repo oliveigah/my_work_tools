@@ -35,7 +35,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
   }
 
   alias MWTClient.Sandbox.Msb.Commands
-  alias MWTClient.Sandbox.Server.{Copying, HostRuns, MemoryCopy, ShareSync, State}
+  alias MWTClient.Sandbox.Server.{Copying, Forwarding, HostRuns, MemoryCopy, ShareSync, State}
 
   @build_log_limit 400
   # The VM actions that may start a VM.
@@ -260,7 +260,10 @@ defmodule MWTClient.Sandbox.Server.Machine do
         load: load
       }
 
-      {:reply, :ok, State.task(state, {:vm, :create}, fn -> run_create(job) end)}
+      # The VM's servers stop being forwarded with it, and the VM made again
+      # gets a tunnel of its own once it runs (`Forwarding.sync/1`).
+      state = state |> State.task({:vm, :create}, fn -> run_create(job) end) |> Forwarding.sync()
+      {:reply, :ok, state}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end

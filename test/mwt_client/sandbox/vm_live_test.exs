@@ -480,7 +480,12 @@ defmodule MWTClient.Sandbox.VMLiveTest do
     ## VM's tar on its stdin, and its archive comes back into a file here
 
     workspace = Path.join(System.tmp_dir!(), "vm-workspace-#{System.unique_integer([:positive])}")
-    on_exit(fn -> MWTClient.TestFolders.remove!(workspace) end)
+    # from-vm's folders are 0555, as copy-back leaves them.
+    on_exit(fn ->
+      System.cmd("chmod", ["-R", "u+w", workspace], stderr_to_stdout: true)
+      MWTClient.TestFolders.remove!(workspace)
+    end)
+
     File.mkdir_p!(Workspace.from_vm(workspace))
     store = Workspace.vm_store()
 
@@ -678,6 +683,14 @@ defmodule MWTClient.Sandbox.VMLiveTest do
     assert {:ok, _} = Handoffs.undo(username, handoff.id)
     assert git.(repo, ["rev-parse", "HEAD"]) == head
 
+    # Landing deleted the task's branch in the VM, as nothing needed it,
+    # and left its slot on no branch: more work on it starts as an agent's
+    # does, with `mwt worktree resume fix`, at the handoff's commit.
+    assert {:ok, ""} = exec.("git -C #{tree} branch --show-current")
+
+    assert {:ok, _, %{path: ^tree}, :resumed, _, _} =
+             Projects.take_slot(username, tree, :resume, "fix")
+
     # The clone is the VM's: what the VM plants in it runs there, never
     # here, through a revision and a landing.
     assert {:ok, _} =
@@ -844,9 +857,13 @@ defmodule MWTClient.Sandbox.VMLiveTest do
     :ok = Store.open(username, key)
 
     assert Sandbox.snapshot(username).tools.needs == []
-    assert {:ok, _} = Msb.run(username, ["pull", "alpine"], 180)
+    # MWT's image always has python3 (mwt-final-layer.Containerfile), which
+    # the boot script's agent steps and the memo tool run on: Alpine has
+    # none, and every boot would say those steps failed.
+    image = "python:3-alpine"
+    assert {:ok, _} = Msb.run(username, ["pull", image], 180)
     server = Store.whereis(Server, username)
-    :sys.replace_state(server, &%{&1 | image: %{&1.image | tag: "alpine", loaded?: true}})
+    :sys.replace_state(server, &%{&1 | image: %{&1.image | tag: image, loaded?: true}})
     exec = fn script -> Msb.run(username, ["exec", name, "--", "sh", "-c", script], 120) end
 
     {:ok, token} =
