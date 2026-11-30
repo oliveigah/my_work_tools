@@ -2317,6 +2317,7 @@ defmodule MWTClientWeb.SandboxLiveTest do
        %Event{id: "event-t121", at: DateTime.utc_now(), outcome: :tunnel, summary: "conn 121"}}
     )
 
+    send(view.pid, :flush_activity)
     refute has_element?(view, row(121))
     assert has_element?(view, "#activity-fresh", "1 newer event")
 
@@ -2331,8 +2332,40 @@ defmodule MWTClientWeb.SandboxLiveTest do
        %Event{id: "event-t122", at: DateTime.utc_now(), outcome: :tunnel, summary: "conn 122"}}
     )
 
+    send(view.pid, :flush_activity)
     assert has_element?(view, row(122))
     assert has_element?(view, row(72))
     refute has_element?(view, row(71))
+
+    for n <- 123..180 do
+      send(
+        view.pid,
+        {:sandbox_event,
+         %Event{id: "event-t#{n}", at: DateTime.utc_now(), outcome: :tunnel, summary: "conn #{n}"}}
+      )
+    end
+
+    now = DateTime.utc_now()
+
+    send(
+      view.pid,
+      {:sandbox_event,
+       %Event{
+         id: "event-t181",
+         at: now,
+         running: now,
+         exchange_id: "exchange-batch-test",
+         outcome: :tunnel,
+         summary: "conn 181"
+       }}
+    )
+
+    send(view.pid, {:sandbox_exchange, "exchange-batch-test", 72})
+    send(view.pid, :flush_activity)
+
+    assert has_element?(view, row(181), "72 ms")
+    assert has_element?(view, "#activity-log li:first-child#event-event-t181")
+    assert has_element?(view, row(132))
+    refute has_element?(view, row(131))
   end
 end

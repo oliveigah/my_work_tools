@@ -72,6 +72,8 @@ defmodule MWTClientWeb.SandboxLive do
   ]
 
   @refresh_every 150
+  @activity_every 100
+  @empty_batch %{rows: [], count: 0, ended: %{}}
 
   # The activity log's figures are read again at most this often
   # while activity comes in.
@@ -145,10 +147,12 @@ defmodule MWTClientWeb.SandboxLive do
        cursors: [],
        older?: false,
        shown: 0,
+       ids: [],
        oldest: nil,
        fresh: 0,
        running: %{}
      })
+     |> put_private(:activity_batch, @empty_batch)
      |> assign(:activity_stats, nil)
      |> assign(:stats_timer, nil)
      |> assign(:settings_tab, "runtime")
@@ -3174,33 +3178,86 @@ defmodule MWTClientWeb.SandboxLive do
 
   def handle_info({:sandbox_build_line, _line}, socket), do: {:noreply, schedule_refresh(socket)}
 
-  def handle_info({:sandbox_event, event}, socket) do
-    socket =
-      cond do
-        socket.assigns.page != :activity ->
-          socket
-
-        Event.matches?(event, socket.assigns.filters) ->
-          socket |> take_event(event) |> schedule_stats()
-
-        true ->
-          schedule_stats(socket)
-      end
-
-    {:noreply, schedule_refresh(socket)}
+  def handle_info({:sandbox_project_ready, name}, %{assigns: %{page: :projects}} = socket) do
+    if Enum.any?(socket.assigns.project_overview.open, &(&1.project.name == name)) do
+      {:noreply, assign_overview(socket, :sync)}
+    else
+      {:noreply, socket}
+    end
   end
 
-  # A request ended: its lines stop being marked running and say how long
-  # it took; one opened while it ran reads what it carried now.
-  def handle_info({:sandbox_exchange, exchange_id, ms}, socket) do
-    case Map.pop(socket.assigns.activity.running, exchange_id) do
-      {nil, _running} ->
-        {:noreply, socket}
+  def handle_info({:sandbox_project_ready, _name}, socket), do: {:noreply, socket}
 
-      {events, running} ->
-        socket = update(socket, :activity, &%{&1 | running: running})
-        {:noreply, Enum.reduce(events, socket, &ended(&2, &1, ms))}
+  def handle_info({:sandbox_event, event}, %{assigns: %{page: :activity}} = socket) do
+    socket =
+      if Event.matches?(event, socket.assigns.filters) and
+           event.id not in socket.assigns.activity.ids do
+        batch = socket.private.activity_batch
+
+        rows =
+          if socket.assigns.activity.cursors == [],
+            do: Enum.take([event | batch.rows], @page_size),
+            else: []
+
+        ended =
+          if length(batch.rows) == @page_size and map_size(batch.ended) > 0 do
+            kept = MapSet.new(rows, & &1.exchange_id)
+            running = socket.assigns.activity.running
+            Map.filter(batch.ended, fn {id, _} -> Map.has_key?(running, id) or id in kept end)
+          else
+            batch.ended
+          end
+
+        socket
+        |> schedule_activity()
+        |> put_private(:activity_batch, %{rows: rows, count: batch.count + 1, ended: ended})
+      else
+        socket
+      end
+
+    {:noreply, schedule_stats(socket)}
+  end
+
+  def handle_info({:sandbox_event, event}, socket) do
+    refresh? =
+      case socket.assigns.page do
+        :overview -> true
+        :grant -> event.grant_id == socket.assigns.grant_id
+        :handoffs -> event.outcome == :handoff
+        :firewall -> Event.matches?(event, %{group: "firewall"})
+        :grants -> socket.assigns.grants_tab == "console" and event.outcome == :vm
+        _page -> false
+      end
+
+    {:noreply, if(refresh?, do: schedule_refresh(socket), else: socket)}
+  end
+
+  def handle_info({:sandbox_exchange, id, ms}, %{assigns: %{page: :activity}} = socket) do
+    batch = socket.private.activity_batch
+
+    if Map.has_key?(socket.assigns.activity.running, id) or
+         Enum.any?(batch.rows, &(&1.exchange_id == id and &1.running)) do
+      {:noreply,
+       socket
+       |> schedule_activity()
+       |> put_private(:activity_batch, %{batch | ended: Map.put(batch.ended, id, ms)})}
+    else
+      {:noreply, socket}
     end
+  end
+
+  def handle_info({:sandbox_exchange, _id, _ms}, socket), do: {:noreply, socket}
+
+  def handle_info(:flush_activity, socket) do
+    batch = socket.private.activity_batch
+
+    socket =
+      socket
+      |> put_private(:activity_tick, false)
+      |> put_private(:activity_batch, @empty_batch)
+
+    {:noreply,
+     if(socket.assigns.page == :activity, do: flush_activity(socket, batch), else: socket)}
   end
 
   def handle_info(:activity_stats, socket) do
@@ -3296,21 +3353,64 @@ defmodule MWTClientWeb.SandboxLive do
      end)}
   end
 
-  # The first page shows the newest events as they come; an older page stays
-  # put and counts what it is missing.
-  defp take_event(%{assigns: %{activity: %{cursors: []} = activity}} = socket, event) do
-    socket
-    |> stream_insert(:events, event, at: 0, limit: @page_size)
-    |> assign(:activity, %{
-      activity
-      | shown: min(activity.shown + 1, @page_size),
-        older?: activity.older? or activity.shown >= @page_size,
-        running: watch_running(activity.running, [event])
-    })
+  defp schedule_activity(socket) do
+    if socket.private[:activity_tick] do
+      socket
+    else
+      Process.send_after(self(), :flush_activity, @activity_every)
+      put_private(socket, :activity_tick, true)
+    end
   end
 
-  defp take_event(socket, _event),
-    do: update(socket, :activity, &%{&1 | fresh: &1.fresh + 1})
+  defp flush_activity(socket, batch) do
+    socket =
+      if socket.assigns.activity.cursors == [] do
+        rows = Enum.map(batch.rows, &finish_pending(&1, batch.ended))
+        prepend_events(socket, rows, batch.count)
+      else
+        update(socket, :activity, &%{&1 | fresh: &1.fresh + batch.count})
+      end
+
+    Enum.reduce(batch.ended, socket, fn {id, ms}, socket ->
+      {events, running} = Map.pop(socket.assigns.activity.running, id, [])
+
+      socket = update(socket, :activity, &%{&1 | running: running})
+      Enum.reduce(events, socket, &ended(&2, &1, ms))
+    end)
+  end
+
+  defp finish_pending(event, ended) do
+    case Map.fetch(ended, event.exchange_id) do
+      {:ok, ms} -> %{event | running: nil, ms: ms || event.ms}
+      :error -> event
+    end
+  end
+
+  defp prepend_events(socket, [], _count), do: socket
+
+  defp prepend_events(socket, rows, count) do
+    activity = socket.assigns.activity
+    ids = Enum.take(Enum.map(rows, & &1.id) ++ activity.ids, @page_size)
+    kept = MapSet.new(ids)
+
+    running =
+      for {id, events} <- watch_running(activity.running, rows),
+          events = Enum.filter(events, &MapSet.member?(kept, &1.id)),
+          events != [],
+          into: %{},
+          do: {id, events}
+
+    socket
+    |> stream(:events, Enum.reverse(rows), at: 0, limit: @page_size)
+    |> assign(:activity, %{
+      activity
+      | shown: length(ids),
+        ids: ids,
+        oldest: List.last(ids),
+        older?: activity.older? or activity.shown + count > @page_size,
+        running: running
+    })
+  end
 
   # The lines shown whose request still runs, by its exchange, each as
   # drawn: until it ends, or the page loads its lines again.
@@ -3703,11 +3803,9 @@ defmodule MWTClientWeb.SandboxLive do
     |> then(&if(why == :tick, do: &1, else: assign_leftovers(&1)))
   end
 
-  # Everything the page shows, read again apart from it: each open
-  # project's clone prepared again with your branches, and its handoffs'
-  # conflicts worked out again (`Projects.mirror/2`, as when your branches
-  # move), then its slots and the projects left in the VM. When you press
-  # Sync, and every minute while the page is shown.
+  # Explicit Sync prepares each clone and checks its handoffs. The minute
+  # refresh follows host refs only when they moved or the mirror needs repair.
+  # Both refresh the slots and the projects left in the VM.
   @projects_sync_every 60_000
 
   defp sync_projects(socket, why) do
@@ -3723,7 +3821,12 @@ defmodule MWTClientWeb.SandboxLive do
       |> assign(projects_syncing: true, projects_synced_at: now)
       |> start_async(:projects_sync, fn ->
         names
-        |> Task.async_stream(&Projects.mirror(username, &1),
+        |> Task.async_stream(
+          fn name ->
+            if why == :now,
+              do: Projects.mirror(username, name),
+              else: Projects.fresh(username, name)
+          end,
           timeout: :infinity,
           max_concurrency: 4
         )
@@ -4037,13 +4140,19 @@ defmodule MWTClientWeb.SandboxLive do
       end)
 
     {page, rest} = socket.assigns.username |> Sandbox.events(filters) |> Enum.split(@page_size)
-    page = Enum.map(page, &mark_running(&1, running))
+
+    page =
+      Enum.map(page, fn event ->
+        event |> mark_running(running) |> finish_pending(socket.private.activity_batch.ended)
+      end)
 
     socket
+    |> put_private(:activity_batch, @empty_batch)
     |> assign(:activity, %{
       cursors: cursors,
       older?: rest != [],
       shown: length(page),
+      ids: Enum.map(page, & &1.id),
       oldest: page |> List.last() |> then(&(&1 && &1.id)),
       fresh: 0,
       running: watch_running(%{}, page)

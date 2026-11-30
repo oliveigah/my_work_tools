@@ -199,6 +199,11 @@ defmodule MWTClient.Sandbox.FolderSync do
   rm -rf -- "$stage"
   mkdir -- "$stage"
   tar -x -f - -C "$stage" --no-same-owner
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c "$3" "$root" "$stage"
+    rm -rf -- "$stage"
+    exit
+  fi
   cd -- "$stage"
   mapfile -d '' dirs < <(find . -mindepth 1 -type d -printf '%P\0')
   mapfile -d '' rest < <(find . -mindepth 1 ! -type d -printf '%P\0')
@@ -212,6 +217,88 @@ defmodule MWTClient.Sandbox.FolderSync do
   cd /
   rm -rf -- "$stage"
   """
+
+  # Standard images have Python. A single process checks the destination
+  # manifest, using bytes so non-UTF-8 names and link targets round-trip.
+  @prepare_python ~S"""
+  import os
+  import shutil
+  import stat
+  import sys
+
+  def fields(stream):
+      rest = b""
+      for chunk in iter(lambda: stream.read(65536), b""):
+          *complete, rest = (rest + chunk).split(b"\0")
+          yield from complete
+      if rest:
+          raise ValueError("incomplete sync manifest")
+
+  root = os.fsencode(sys.argv[1])
+  os.makedirs(root, exist_ok=True)
+  manifest = fields(sys.stdin.buffer)
+  for action in manifest:
+      path, expected, size, mtime, target = [next(manifest) for _ in range(5)]
+      path = os.path.join(root, path)
+      try:
+          info = os.lstat(path)
+      except (FileNotFoundError, NotADirectoryError):
+          continue
+      mode = info.st_mode
+      if stat.S_ISLNK(mode):
+          kind = b"l"
+          matches = os.readlink(path) == target
+      elif stat.S_ISDIR(mode):
+          kind = b"d"
+          matches = True
+      elif stat.S_ISREG(mode):
+          kind = b"f"
+          seconds = info.st_mtime_ns // 1_000_000_000
+          matches = str(info.st_size).encode() == size and str(seconds).encode() == mtime
+      else:
+          kind = b"o"
+          matches = False
+
+      if expected == b"?" or (kind == expected and matches):
+          if (action == b"put-d" and kind == b"d") or (
+              action in (b"put-f", b"put-l") and kind in (b"f", b"l")
+          ):
+              continue
+      if kind == b"d":
+          shutil.rmtree(path)
+      else:
+          os.unlink(path)
+  """
+
+  # The staged directories are visited before their children. Directory
+  # symlinks are renamed like files, without walking into their targets.
+  @place_python ~S"""
+  import os
+  import stat
+  import sys
+
+  root, stage = map(os.fsencode, sys.argv[1:])
+  for current, dirs, files in os.walk(stage, followlinks=False):
+      dest = os.path.join(root, os.path.relpath(current, stage))
+      for name in dirs[:]:
+          source = os.path.join(current, name)
+          target = os.path.join(dest, name)
+          info = os.lstat(source)
+          if stat.S_ISLNK(info.st_mode):
+              dirs.remove(name)
+              files.append(name)
+          elif not os.path.isdir(target):
+              os.mkdir(target)
+              os.chmod(target, stat.S_IMODE(info.st_mode))
+      for name in files:
+          os.replace(os.path.join(current, name), os.path.join(dest, name))
+  """
+
+  @prepare_command ~S"""
+                   if command -v python3 >/dev/null 2>&1; then
+                     exec python3 -I -c "$2" "$1"
+                   fi
+                   """ <> @prepare
 
   # This machine's side, step 4: the files named in a list, sent as a tar
   # stream into the command that follows. tar ends with 1 when a file
@@ -549,7 +636,7 @@ defmodule MWTClient.Sandbox.FolderSync do
         Enum.map(send, &record_line(put(scan.entries[&1]), &1, Map.get(expect, &1)))
 
     with_file(records, fn input ->
-      words = guest.stream.(["bash", "-c", @prepare, "mwt-sync", place])
+      words = guest.stream.(["bash", "-c", @prepare_command, "mwt-sync", place, @prepare_python])
 
       case run(["-c", ~s("$@" < "$MWT_INPUT"), "bash" | words], [{"MWT_INPUT", input}], guest) do
         {:ok, _output} ->
@@ -590,7 +677,7 @@ defmodule MWTClient.Sandbox.FolderSync do
     words =
       if fresh?,
         do: ["sh", "-c", ~s(mkdir -p -- "$1" && tar -x -o -f - -C "$1"), "mwt-sync", place],
-        else: ["bash", "-c", @receive, "mwt-sync", place, @stage]
+        else: ["bash", "-c", @receive, "mwt-sync", place, @stage, @place_python]
 
     # The host's tar writes its own errors beside the list, in MWT's own
     # folder.

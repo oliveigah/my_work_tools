@@ -1592,6 +1592,17 @@ defmodule MWTClient.Sandbox.Server do
     end
   end
 
+  defp answer({:mirror_identity, name, identity}, _from, state) do
+    case state.mirror[name] do
+      %{identity: existing} = entry when existing != identity ->
+        {:reply, :ok,
+         State.change(state, :mirror, &Map.put(&1.mirror, name, %{entry | identity: identity}))}
+
+      _entry ->
+        {:reply, :ok, state}
+    end
+  end
+
   # What one update of a mirror did. Logged only when it says something
   # new: a rescue, a failure, or that it works again.
   defp answer({:mirrored, name, entry}, _from, state) do
@@ -1628,6 +1639,11 @@ defmodule MWTClient.Sandbox.Server do
             }),
           else: state
       end)
+
+    if is_nil(entry.error) and
+         (before == %{} or before[:error] != nil or before[:vm_started_at] != entry.vm_started_at) do
+      State.broadcast(state, {:sandbox_project_ready, name})
+    end
 
     {:reply, :ok, state}
   end

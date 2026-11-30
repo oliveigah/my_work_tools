@@ -108,6 +108,9 @@ unlocks and after everyone locks, and it can't be encrypted.
   failed, each line tagged with the identity and the part of MWT. It
   never holds a note, a body, a credential, a handoff's title, nor what
   the VM reaches: that is the activity log's, in `journal.db`.
+- **Activity rows are delivered in batches.** The journal keeps each
+  event. The live page sends the newest visible rows together and counts
+  newer matches when showing an older page.
 - **Reports are redacted before they are written.** Erlang's crash and
   supervisor reports carry what a process held: a server's last message,
   a child's start arguments (an identity's key), a frame's arguments, the
@@ -494,7 +497,8 @@ the VM                           your machine                  a Git server
   handoff carries what a push can't (title, notes, checks, its thread).
 - **The clone is the VM's.** MWT never moves or resets a branch there.
   The one it deletes is a task's, once its handoff landed with nothing
-  done on it since.
+  done on it since. Opening an existing checkout hands it to Zed while
+  host ref checks and mirror maintenance have their own schedule.
 - **Worktree slots** hold one task each: slot-0 is the clone itself, the
   others its worktrees. Builds stay warm and Zed's paths never move.
 - **A review is someone's work as uncommitted changes in a slot.**

@@ -204,9 +204,13 @@ defmodule MWTClient.Sandbox.Projects do
 
     case inspect(username, path) do
       {:ok, %{project: %{name: name}}} when name == project.name ->
-        # Your branches and identity as they are now, for the page; the
-        # clone opens even when its source can't be read.
-        _ = mirror(username, project.name)
+        # Refresh the host author warning without configuring the guest again.
+        %{shares: shares} = Server.call(username, :projects)
+
+        if workable(project, shares) == :ok do
+          Server.call(username, {:mirror_identity, name, HostGit.identity(project.path)})
+        end
+
         :ok
 
       _absent when is_nil(folder) ->

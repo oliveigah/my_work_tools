@@ -30,6 +30,21 @@ defmodule MWTClient.Sandbox.ProjectsCloneTest do
     refute File.exists?(Path.join(repo, "local.txt"))
   end
 
+  test "opening a usable checkout leaves mirror maintenance to a refresh", %{
+    username: username,
+    repo: repo,
+    mirror: clone
+  } do
+    assert {:ok, _} = Projects.open(username, repo)
+    git(clone, ["config", "mwt.clone-version", "1"])
+
+    assert {:ok, _} = Projects.open(username, "app")
+    assert git(clone, ["config", "mwt.clone-version"]) == "1\n"
+
+    assert {:ok, _} = Projects.mirror(username, "app")
+    assert git(clone, ["config", "mwt.clone-version"]) == "2\n"
+  end
+
   test "refreshing host metadata preserves the VM's branch, staged work and remote refs", %{
     username: username,
     repo: repo,

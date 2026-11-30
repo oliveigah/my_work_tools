@@ -330,6 +330,7 @@ defmodule MWTClientWeb.SandboxActivityLiveTest do
   # sandbox told it since.
   defp settled(username, view) do
     _ = :sys.get_state(GenServer.whereis(MWTClient.Vault.Store.via(Server, username)))
+    send(view.pid, :flush_activity)
     render(view)
   end
 
@@ -466,9 +467,11 @@ defmodule MWTClientWeb.SandboxActivityLiveTest do
     render_hook(view, "open_event", %{"id" => event.id})
     assert has_element?(view, "#event-response-running-#{event.id}")
 
+    :ok = MWTClient.Sandbox.subscribe(username)
     ref = Process.monitor(call)
     send(call, :stop)
     assert_receive {:DOWN, ^ref, :process, ^call, _reason}
+    assert_receive {:sandbox_exchange, "exchange-cut", _ms}
     settled(username, view)
 
     refute has_element?(view, "#event-running-#{event.id}")
@@ -577,7 +580,7 @@ defmodule MWTClientWeb.SandboxActivityLiveTest do
       {:log, %{outcome: :blocked, summary: "refused", host: "192.168.1.9", port: 80}}
     )
 
-    _ = :sys.get_state(GenServer.whereis(MWTClient.Vault.Store.via(Server, username)))
+    settled(username, view)
     send(view.pid, :activity_stats)
     refute count.() == before
     assert has_element?(view, "#activity-log li", "192.168.1.9")
