@@ -123,9 +123,12 @@ defmodule MWTClient.Sandbox.PeerTest do
     seccomp = Path.join(dir, "launcher.seccomp")
     File.write!(seccomp, "")
 
+    # `:eof` keeps the port open once the launcher sends its output to the
+    # log: without it, the port could close before its os pid is read.
     port =
       Port.open({:spawn_executable, System.find_executable("sh")}, [
         :binary,
+        :eof,
         args: ["-c", Bubble.launcher(), "mwt-bubble", "sleep", "30"],
         env: [
           {~c"MWT_PIDFILE", String.to_charlist(pid_file)},

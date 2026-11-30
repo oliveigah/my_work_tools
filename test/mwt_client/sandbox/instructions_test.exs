@@ -354,8 +354,12 @@ defmodule MWTClient.Sandbox.InstructionsTest do
       # down, a project's own, isn't ignored.
       repo = Path.join(base, "repo")
 
+      # As the boot ran: CI's own XDG_CONFIG_HOME would point git at another
+      # ignore file.
       git =
-        &System.cmd("git", ["-C", repo | &1], env: [{"HOME", home}, {"GIT_CONFIG_GLOBAL", nil}])
+        &System.cmd("git", ["-C", repo | &1],
+          env: [{"HOME", home}, {"GIT_CONFIG_GLOBAL", nil}, {"XDG_CONFIG_HOME", nil}]
+        )
 
       File.mkdir_p!(repo)
       {_, 0} = git.(["-c", "init.defaultBranch=main", "init", "-q"])

@@ -120,11 +120,14 @@ defmodule MWTClient.Sandbox.ServerTest do
     pid = GenServer.whereis(Store.via(Server, username))
     Phoenix.PubSub.subscribe(MWTClient.PubSub, Server.State.topic(username))
 
-    # A layer podman refuses at once, or no podman at all: either way the
-    # build prints its first line and fails fast, so the port is looked at
-    # in the state that started it, before the server can hear it end.
+    # A name podman refuses before it builds anything, or no podman at all:
+    # either way the build prints its first line and fails fast, so the port
+    # is looked at in the state that started it, before the server can hear
+    # it end. A bad layer alone isn't enough: podman reaches it only after
+    # MWT's base, which without its cache (CI) is minutes of apt-get.
     started =
       :sys.replace_state(pid, fn state ->
+        state = put_in(state.settings.image_name, "NOT A NAME")
         state = put_in(state.settings.image_layer, "NOT AN INSTRUCTION\n")
         Server.Machine.start_build(state)
       end)
