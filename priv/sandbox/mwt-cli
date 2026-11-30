@@ -717,18 +717,39 @@ edit_notes() {
   text=$(sed -e "/^$scissors\$/,\$d" "$file" | sed -e '/[^[:space:]]/,$!d')
 }
 
+# The commit an earlier mwt handoff made and didn't send (it stopped at
+# the checks, a conflict, or new files): the next run folds what is
+# uncommitted into it, rather than adding a second commit with the same
+# title. Kept in the worktree's git folder, followed through rebases.
+handoff_commit() { cat "$gitdir/mwt-handoff-commit" 2>/dev/null; }
+
+# After a rebase that replayed the branch from the tip $1: the handoff's
+# commit, when it was that tip, is the new one.
+follow_handoff_commit() {
+  if [ -n "$1" ] && [ "$(handoff_commit)" = "$1" ]; then
+    git -C "$top" rev-parse HEAD >"$gitdir/mwt-handoff-commit"
+  fi
+  return 0
+}
+
+# The tip a stopped rebase started from.
+rebase_orig_head() {
+  cat "$gitdir/rebase-merge/orig-head" 2>/dev/null || cat "$gitdir/rebase-apply/orig-head" 2>/dev/null
+}
+
 # What a handoff needs that no agent has to do, here in the agent's own
 # slot: MWT names the selected base, the title, the project's checks and,
 # for a new revision, the commit to fold it into (its "prepare" answer);
 # then host-origin is fetched, the changes to files git has are committed with
-# the title (into the last revision's commit, while nothing was committed
-# on it since), the task's commits rebased onto host-origin/BASE, and the
-# checks run, if the project has any. It stops, saying what to do, where
+# the title (into the last revision's commit, or the one an earlier run
+# made and didn't send, while nothing was committed on it since), the
+# task's commits rebased onto host-origin/BASE, and the checks run, if the
+# project has any. It stops, saying what to do, where
 # only the agent can go on: new files git doesn't know (which belong to
 # the work is the agent's to say), conflicts, failing checks. Nothing is
 # sent until all of it went through.
 handoff_steps() {
-  local reply status plan top subject checks conflicts fresh head log branch base_ref base_name amend onto="$onto"
+  local reply status plan top subject checks conflicts fresh head log branch base_ref base_name amend from onto="$onto"
   top=$(git rev-parse --show-toplevel 2>/dev/null) || {
     echo "mwt: this folder is in no git repository. Hand off from your slot." >&2
     exit 1
@@ -747,12 +768,20 @@ handoff_steps() {
       exit 1
     fi
     (cd "$top" && git add --update) || exit 1
+    from=$(rebase_orig_head)
     if (cd "$top" && GIT_EDITOR=true git rebase --continue) >"$gitdir/mwt-rebase.log" 2>&1; then
+      follow_handoff_commit "$from"
       echo "Continued the rebase you resolved."
     else
       (cd "$top" && rebase_stopped)
       exit 1
     fi
+  fi
+
+  # Run again after it stopped, it keeps the title it committed with.
+  if [ -z "$title" ] && [ -n "$(handoff_commit)" ] &&
+    [ "$(git -C "$top" rev-parse HEAD)" = "$(handoff_commit)" ]; then
+    title=$(git -C "$top" log -1 --format=%s)
   fi
 
   [ -n "$person" ] && ask_the_person
@@ -837,6 +866,12 @@ handoff_steps() {
         exit 1
       fi
       echo "Folded what was uncommitted into the handoff's commit: $subject"
+    elif [ -n "$(handoff_commit)" ] && [ "$(git rev-parse HEAD)" = "$(handoff_commit)" ]; then
+      if ! git commit -q --amend -m "$subject"; then
+        echo "mwt: the commit failed (git's words are above), so nothing was handed off." >&2
+        exit 1
+      fi
+      echo "Folded what was uncommitted into the commit the last mwt handoff made, which it didn't send: $subject"
     else
       if ! git commit -q -m "$subject"; then
         echo "mwt: the commit failed (git's words are above), so nothing was handed off." >&2
@@ -844,13 +879,16 @@ handoff_steps() {
       fi
       echo "Committed what was uncommitted: $subject"
     fi
+    git rev-parse HEAD >"$gitdir/mwt-handoff-commit"
   fi
 
   # 3. Caught up with the selected base as the user has it now: the task's
   # own commits replayed on top of it, so the branch reads as its work
   # alone, and lands as it is when that branch doesn't move meanwhile.
   if ! git merge-base --is-ancestor "$base_ref" HEAD; then
+    from=$(git rev-parse HEAD)
     if git rebase -q "$base_ref" >"$gitdir/mwt-rebase.log" 2>&1; then
+      follow_handoff_commit "$from"
       echo "Rebased onto $base_name, the task's current base."
     else
       rebase_stopped
@@ -859,12 +897,16 @@ handoff_steps() {
 
   submitted_head=$(git rev-parse HEAD) || exit 1
 
-  # 4. The project's checks, once per commit, unless the user said not to.
+  # 4. The project's checks, once per commit, unless the user said not to;
+  # what became of them goes with the handoff, for the user to see.
   if [ -n "$no_checks" ]; then
+    checks_said=skipped
     echo "The checks were skipped (--no-checks)."
   elif [ -z "$checks" ]; then
+    checks_said=none
     echo "No checks are set for this project, so none ran."
   else
+    checks_said=passed
     head=$(git rev-parse HEAD)
     log=$gitdir/mwt-checks.log
     if [ "$(cat "$gitdir/mwt-checks.ok" 2>/dev/null)" = "$head $checks" ]; then
@@ -901,7 +943,7 @@ handoff_steps() {
 # before the rebase, and $gitdir/mwt-sync remembers the one before until
 # the rebase is done: a rebase given up (git rebase --abort) puts it back.
 worktree_sync() {
-  local level=$1 want=$2 top reply status plan mode slot branch ref label upstream record fetch conflicts note own
+  local level=$1 want=$2 top reply status plan mode slot branch ref label upstream record fetch conflicts note own from
   top=$(git rev-parse --show-toplevel 2>/dev/null) || {
     echo "mwt: this folder is in no git repository. Sync in your slot." >&2
     exit 1
@@ -922,7 +964,9 @@ worktree_sync() {
       exit 1
     fi
     git add --update || exit 1
+    from=$(rebase_orig_head)
     if GIT_EDITOR=true git rebase --continue >"$gitdir/mwt-rebase.log" 2>&1; then
+      follow_handoff_commit "$from"
       rm -f "$note"
       sync_settled
       echo "Continued the rebase you resolved: $(git branch --show-current) is on $base_name now, at $(git log -1 --format='%h %s' HEAD)."
@@ -993,11 +1037,13 @@ worktree_sync() {
       if git merge-base --is-ancestor "$ref" HEAD; then
         echo "$branch has everything $label has already: $(git log -1 --format='%h %s' "$ref")."
       else
+        from=$(git rev-parse HEAD)
         if [ -n "$upstream" ] && [ "$upstream" != "$ref" ] && git rev-parse -q --verify "$upstream^{commit}" >/dev/null; then
           git rebase -q --autostash --onto "$ref" "$upstream" >"$gitdir/mwt-rebase.log" 2>&1 || sync_stopped
         else
           git rebase -q --autostash "$ref" >"$gitdir/mwt-rebase.log" 2>&1 || sync_stopped
         fi
+        follow_handoff_commit "$from"
         own=$(git rev-list --count "$ref..HEAD")
         if [ "$own" = 0 ]; then
           echo "$branch is at $label now, $(git log -1 --format='%h %s' "$ref"), with no commits of its own yet."
@@ -1728,15 +1774,17 @@ case $command in
       text=$(cat -- "$body") || exit 1
     fi
     identify
-    person="" open_notes="" gitdir="" drafts=""
+    person="" open_notes="" gitdir="" drafts="" checks_said=""
     at_terminal && person=1
     handoff_steps
     [ -n "$person" ] && [ -z "$body" ] && edit_notes
-    exchange "{\"command\":\"handoff\",\"cwd\":$(json "$(pwd -P)"),\"head\":$(json "$submitted_head"),\"title\":$(json "$title"),\"body\":$(json "$text"),\"onto\":$(json "$onto"),$(identity)}" 4
+    exchange "{\"command\":\"handoff\",\"cwd\":$(json "$(pwd -P)"),\"head\":$(json "$submitted_head"),\"title\":$(json "$title"),\"body\":$(json "$text"),\"onto\":$(json "$onto"),\"checks\":$(json "$checks_said"),$(identity)}" 4
     status=$(first_line "$reply")
     printf '%s\n' "$(after_first "$reply")"
-    # Handed off: what you typed for it is done with.
+    # Handed off: what you typed for it is done with, and the commit it
+    # made is the handoff's.
     [ "$status" = 0 ] && [ -n "$drafts" ] && rm -rf -- "$drafts"
+    [ "$status" = 0 ] && rm -f -- "$gitdir/mwt-handoff-commit"
     case $status in
       0 | 1 | 2 | 3 | 4) exit "$status" ;;
       *) exit 1 ;;

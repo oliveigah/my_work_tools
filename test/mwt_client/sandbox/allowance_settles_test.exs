@@ -106,6 +106,72 @@ defmodule MWTClient.Sandbox.AllowanceSettlesTest do
     refute still_waiting?(username, card.id)
   end
 
+  # Gap closed: every use settled each card of its grant, yet a grant that
+  # goes through unasked covers no request whose attributes MWT couldn't
+  # read (`Policy.decide/3`): a GraphQL batch hiding a mutation, on a grant
+  # for queries only, left with the real token on a click on another card.
+  test "every use and Auto-approve leave waiting a card MWT couldn't read the grant's limits of",
+       %{username: username} do
+    {:ok, gh} =
+      Sandbox.create_grant(username, %{
+        "kind" => "token",
+        "name" => "GitHub queries",
+        "purpose" => "GraphQL queries on GitHub, never mutations",
+        "hosts" => "api.github.com",
+        "env" => "GH_TOKEN",
+        "value" => "ghp_settles0123456789abcdefABCDEF",
+        "attributes" => "graphql.operation = query"
+      })
+
+    {:ok, _} = Sandbox.turn_on(username, gh.id, 60, :ask)
+
+    graphql = fn body ->
+      %{
+        host: "api.github.com",
+        port: 443,
+        method: "POST",
+        path: "/graphql",
+        headers: [{"authorization", "Bearer " <> gh.placeholder}],
+        body: body
+      }
+    end
+
+    batch =
+      Task.async(fn ->
+        Server.call(username, {:authorize, graphql.(~s|[{"query":"mutation { a }"}]|)}, :infinity)
+      end)
+
+    unread = waiting_for(username, "api.github.com")
+    assert is_nil(unread.pattern)
+
+    query =
+      Task.async(fn ->
+        Server.call(
+          username,
+          {:authorize, graphql.(~s|{"query":"query { viewer { login } }"}|)},
+          :infinity
+        )
+      end)
+
+    read =
+      Enum.find_value(1..300, fn _ ->
+        Enum.find(Sandbox.snapshot(username).waiting, &(&1.id != unread.id)) ||
+          (Process.sleep(10) && nil)
+      end)
+
+    # Every use, on the card MWT could read: that one goes, the other waits.
+    :ok = Sandbox.decide(username, read.id, {:allow, :all, 60})
+    assert {:forward, _, _} = Task.await(query)
+    assert still_waiting?(username, unread.id)
+
+    # So too once the grant goes through unasked.
+    {:ok, _} = Sandbox.set_mode(username, gh.id, :all)
+    assert still_waiting?(username, unread.id)
+
+    :ok = Sandbox.decide(username, unread.id, :deny)
+    assert {:deny, _, _} = Task.await(batch)
+  end
+
   test "an add past the hour's limit is settled by no allowance, only by you",
        %{username: username} do
     server = Store.whereis(Server, username)

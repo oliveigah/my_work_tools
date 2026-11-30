@@ -2141,10 +2141,22 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(view, "#create-home-empty")
     assert has_element?(view, "#create-cache-clear")
 
+    # Emptying Home doesn't empty the VM's memory, so it isn't called the
+    # reset: the memory has a choice of its own.
+    refute has_element?(view, "#create-dialog", "The real reset")
+    assert has_element?(view, "label[for=create-home-empty]", "start it empty too")
+    assert has_element?(view, "#create-memory #create-memory-keep[checked]")
+
+    assert has_element?(
+             view,
+             "#create-memory label[for=create-memory-empty]",
+             "neither comes back"
+           )
+
     # The VM's memory may start from yours only when this machine has one.
     if MWTClient.Sandbox.Memory.host_memory?(),
       do: assert(has_element?(view, "#create-memory #create-seed-memory")),
-      else: refute(has_element?(view, "#create-memory"))
+      else: refute(has_element?(view, "#create-memory #create-seed-memory"))
 
     view |> element("#create-cancel") |> render_click()
     refute has_element?(view, "#create-dialog")
@@ -2215,6 +2227,16 @@ defmodule MWTClientWeb.SandboxLiveTest do
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox")
     assert has_element?(view, "#overview-workspace-optmem-error", "disk full")
     assert has_element?(view, "#overview-workspace-optmem-aside", "optmem.before-20261129T220000")
+
+    # With OptMem off, MWT copies none of it.
+    :sys.replace_state(pid, &%{&1 | settings: %{&1.settings | optmem: false}})
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox")
+
+    assert has_element?(
+             view,
+             "#overview-workspace-optmem-state",
+             "Not copied while Agent memory is off"
+           )
   end
 
   # Events as the server logs them into the journal, oldest first: `conn 1`

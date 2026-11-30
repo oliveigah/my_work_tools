@@ -16,8 +16,9 @@
 #     in MWT's store, which mwt worktree resume makes the branch again at;
 #     or every commit on it is on another branch, a host-origin or
 #     remote-origin branch, or a tag;
-#   * needed: a worktree has it checked out, or another task is based on
-#     it (branch.OTHER.mwt-base refs/heads/NAME).
+#   * needed: a worktree has it checked out, or is rebasing it (on no
+#     branch until the rebase ends), or another task is based on it
+#     (branch.OTHER.mwt-base refs/heads/NAME).
 #
 # A slot (--slot) on a branch is always the slot's to keep, except for the
 # --ended branch, whose handoff just landed or was closed at COMMIT: a slot
@@ -76,12 +77,32 @@ slot() {
 worktrees=$(git -C "$m" worktree list --porcelain) || exit 1
 bases=$(git -C "$m" config --get-regexp '^branch[.].*[.]mwt-base$' 2>/dev/null || true)
 
-# The folder of the worktree that has the ref $1 checked out, or nothing.
+# The branch the worktree at $1 is rebasing, as refs/heads/NAME, or
+# nothing. Until a rebase ends, its worktree is on no branch, and git
+# lists it as detached: the branch is still that worktree's.
+rebasing() {
+  d=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  for f in "$d/rebase-merge/head-name" "$d/rebase-apply/head-name"; do
+    if [ -f "$f" ]; then
+      cat "$f"
+      return 0
+    fi
+  done
+}
+
+# The folder of the worktree that has the ref $1 checked out, or is
+# rebasing it, or nothing.
 worktree_of() {
   printf '%s\n' "$worktrees" | while IFS= read -r line; do
     case $line in
       "worktree "*) p=${line#worktree } ;;
       "branch $1") printf '%s\n' "$p"; break ;;
+      detached)
+        if [ "$(rebasing "$p")" = "$1" ]; then
+          printf '%s\n' "$p"
+          break
+        fi
+        ;;
     esac
   done
 }
@@ -113,6 +134,7 @@ printf '%s\n' "$tasks" | sort -u | while IFS= read -r b; do
     slot "$tree" || { echo "kept $b other $tree"; continue; }
     [ -d "$tree" ] || { echo "kept $b missing $tree"; continue; }
     [ "$b" = "$ended" ] || { echo "kept $b slot $tree"; continue; }
+    [ -z "$(rebasing "$tree")" ] || { echo "kept $b slot $tree"; continue; }
     [ "$tip" = "$ended_at" ] || { echo "kept $b since"; continue; }
     if [ -n "$(git -C "$tree" status --porcelain | head -n 1)" ]; then
       echo "kept $b uncommitted $tree"

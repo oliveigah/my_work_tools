@@ -291,5 +291,42 @@ defmodule MWTClient.Sandbox.PolicyRequestsTest do
                segment
       end
     end
+
+    # Gap closed: a GraphQL request's repository is in its variables, which
+    # MWT doesn't read as one, and its card's pattern left them out, so
+    # allowing uses like `gh pr view` on o/r let the same query reach any
+    # repository, mutations included, on a grant for o/r alone.
+    test "a grant narrowed by what MWT can't read offers no allowance for uses like it" do
+      bearer = [{"authorization", "Bearer " <> @placeholder}]
+      asks = github(attributes: %{"github.repository" => ["o/r"]}, allowances: [])
+
+      query =
+        "query PR($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }"
+
+      on = fn owner, name ->
+        to("api.github.com",
+          method: "POST",
+          path: "/graphql",
+          headers: bearer,
+          body:
+            Jason.encode!(%{"query" => query, "variables" => %{"owner" => owner, "name" => name}})
+        )
+      end
+
+      assert {:ask, %{id: "gh"}, %{pattern: nil}} = decide([asks, on_internet()], on.("o", "r"))
+
+      # An allowance for such a pattern, as earlier cards offered, lets nothing through.
+      {:request, first} = on.("o", "r")
+      %{pattern: similar} = first |> Describe.request() |> Describe.carried_in("authorization")
+      assert similar =~ "POST api.github.com/graphql · query PR"
+      allowed = %{asks | allowances: [allowance(similar, nil)]}
+      assert {:ask, _, _} = decide([allowed, on_internet()], on.("someone", "private"))
+
+      # A request it can read keeps its pattern, and an allowance for it.
+      rest = to("api.github.com", path: "/repos/o/r/pulls/1", headers: bearer)
+
+      assert {:ask, _, %{pattern: "GET api.github.com/repos/o/r/pulls/1" <> _}} =
+               decide([asks, on_internet()], rest)
+    end
   end
 end

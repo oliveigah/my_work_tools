@@ -218,9 +218,35 @@ defmodule MWTClient.Sandbox.Describe do
           if(unread, do: [{"Refs not read", unread}], else: []) ++
           client(request),
       claims: [],
-      pattern: "POST #{request.host}#{route}"
+      pattern: push_pattern(request, route, updates, unread)
     }
   end
+
+  # Uses like a push are pushes of the same refs, each made, moved or
+  # deleted as it was: allowing one of `feature-x` never lets through a
+  # later one deleting or moving `main`. One that updates no ref is like
+  # those that update none. A push whose refs MWT couldn't read whole has
+  # no pattern.
+  defp push_pattern(request, route, [], nil),
+    do: exact("POST #{request.host}#{route} · no ref updates")
+
+  defp push_pattern(request, route, [_ | _] = updates, nil) do
+    refs =
+      Enum.map_join(updates, ", ", fn {ref, old, new} ->
+        how =
+          cond do
+            zero?(old) -> "made"
+            zero?(new) -> "deleted"
+            true -> "moved"
+          end
+
+        "#{ref} #{how}"
+      end)
+
+    exact("POST #{request.host}#{route} · #{refs}")
+  end
+
+  defp push_pattern(_request, _route, _updates, _unread), do: nil
 
   # The ref updates of a push, read from its body as the host reads it.
   defp push_commands(request) do

@@ -5,6 +5,8 @@ defmodule MWTClientWeb.StorageLiveLogsTest do
 
   import Phoenix.LiveViewTest
 
+  require Logger
+
   alias MWTClient.LogFile
 
   setup %{conn: conn} do
@@ -26,6 +28,33 @@ defmodule MWTClientWeb.StorageLiveLogsTest do
     view |> element("#log-reset") |> render_click()
     assert LogFile.settings() == LogFile.defaults()
     refute has_element?(view, "#log-reset")
+  end
+
+  test "a problem shows what its message said on each line, and nothing in it as a problem of its own",
+       %{conn: conn} do
+    marker = "storage-forged-#{System.unique_integer([:positive])}"
+
+    Logger.error(
+      "VM boot step failed: #{marker}\n2026-11-29 10:00:00.000 system=updates [error] #{marker} forged\n" <>
+        "    indented as it was"
+    )
+
+    :ok = :logger_std_h.filesync(:mwt_file)
+
+    {:ok, view, _html} = live(conn, ~p"/storage")
+    view |> element("#log-problems-toggle") |> render_click()
+    render_async(view)
+
+    # Found by what it says: a process of another test may log after it.
+    entry = element(view, "#log-problems button", "VM boot step failed: #{marker}")
+    assert has_element?(entry)
+    refute has_element?(view, "#log-problems button", "#{marker} forged")
+
+    render_click(entry)
+
+    assert view |> element("#log-problems pre") |> render() =~
+             "VM boot step failed: #{marker}\n2026-11-29 10:00:00.000 system=updates [error] " <>
+               "#{marker} forged\n    indented as it was"
   end
 
   test "clearing the log asks first", %{conn: conn} do

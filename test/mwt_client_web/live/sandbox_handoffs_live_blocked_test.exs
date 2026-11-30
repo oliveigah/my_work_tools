@@ -161,7 +161,7 @@ defmodule MWTClientWeb.SandboxHandoffsLiveBlockedTest do
     git(repo, ["commit", "-q", "-m", "mine"])
 
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs?id=#{handoff.id}")
-    assert has_element?(view, "#handoff-untested", "master moved since its checks ran")
+    assert has_element?(view, "#handoff-untested", "master moved since it was handed off")
     assert has_element?(view, "#handoff-catch-up-here")
     assert has_element?(view, "#handoff-catch-up-thread", "Open its thread in Zed")
     assert has_element?(view, "#handoff-one-commit")

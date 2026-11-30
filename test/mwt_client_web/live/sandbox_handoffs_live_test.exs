@@ -168,6 +168,8 @@ defmodule MWTClientWeb.SandboxHandoffsLiveTest do
     # that branch hasn't moved, so its own commit goes there.
     assert has_element?(view, "#handoff-decision #handoff-merges", "Ready to land on master")
     assert has_element?(view, "#handoff-as-is", "Its commit, as it is")
+    # Handed off without saying what became of its checks.
+    assert has_element?(view, "#handoff-checks", "Whether checks ran isn't known")
     refute has_element?(view, "#handoff-as")
     assert has_element?(view, "#handoff-onto option[value=master][selected]", "base")
     assert has_element?(view, "#handoff-how-commit[checked]")

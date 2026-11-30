@@ -2,7 +2,7 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
   @moduledoc """
   The dialog about what the VM keeps, `create/1`: before the VM is created
   or recreated, what happens to its Home and Cache, and whether its memory
-  starts from yours.
+  stays, starts from yours, or starts empty.
   """
   use MWTClientWeb, :html
 
@@ -50,7 +50,7 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
             }> (it runs {@running_tag} now)</span>.<span :if={
               @mode == :recreate and @vm.status == :running
             }> It stops first: every agent and program running in it ends.</span>
-            Your shared folders and the VM's memory stay; choose what happens to the rest.
+            Your shared folders stay; choose what happens to the rest.
           </p>
         </div>
 
@@ -89,7 +89,7 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
                 name="create[home]"
                 value="empty"
                 title="Start empty"
-                text="The real reset: anything an agent left in Home that runs code (hooks, MCP servers, shell files) is gone. You log the agents in again."
+                text="Anything an agent left in Home that runs code (hooks, MCP servers, shell files) is gone. You log the agents in again. The VM's memory is apart: start it empty too, below, for a full reset."
                 tone="warn"
               />
             </div>
@@ -118,27 +118,36 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
             </div>
           </fieldset>
 
-          <fieldset :if={@memory.host?} id="create-memory">
-            <legend class="text-xs font-semibold text-ink">The VM's memory</legend>
-            <label
-              for="create-seed-memory"
-              class="mt-2 flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-soft bg-deep/30 px-3 py-2.5 transition-colors hover:border-line"
-            >
-              <input type="hidden" name="create[seed_memory]" value="false" />
-              <input
-                type="checkbox"
-                id="create-seed-memory"
-                name="create[seed_memory]"
-                value="true"
-                class="mt-0.5 size-3.5 accent-[var(--color-accent)]"
+          <fieldset id="create-memory">
+            <legend class="text-xs font-semibold text-ink">The VM's memory, ~/.optmem</legend>
+            <p class="mt-0.5 text-[11px] leading-4 text-muted">
+              What agents wake with, on a disk of its own. MWT keeps a copy of it in ~/mwt-vm, which a VM whose memory is empty takes at boot.
+            </p>
+            <div class="mt-2 space-y-1.5">
+              <.choice
+                id="create-memory-keep"
+                name="create[memory]"
+                value="keep"
+                checked
+                title="Keep it"
               />
-              <span>
-                <span class="block text-xs font-medium text-ink">Start it from a copy of mine</span>
-                <span class="mt-0.5 block text-[11px] leading-4 text-muted">
-                  Replaces what the VM remembers: it is moved aside in the VM, and in MWT's copy in ~/mwt-vm, never deleted. Copies every memory you have, work ones included, into a VM whose traffic is open by default. Unticked, the VM keeps its own.
-                </span>
-              </span>
-            </label>
+              <.choice
+                :if={@memory.host?}
+                id="create-seed-memory"
+                name="create[memory]"
+                value="mine"
+                title="Start it from a copy of mine"
+                text="Replaces what the VM remembers: it is moved aside in the VM, and in MWT's copy in ~/mwt-vm, never deleted. Copies every memory you have, work ones included, into a VM whose traffic is open by default."
+              />
+              <.choice
+                id="create-memory-empty"
+                name="create[memory]"
+                value="empty"
+                title="Start it empty"
+                text="Agents wake with no past, so nothing an agent wrote there is read again as what to do. What the VM remembers and MWT's copy are moved aside, never deleted, and neither comes back at boot."
+                tone="warn"
+              />
+            </div>
           </fieldset>
         </div>
 

@@ -579,10 +579,11 @@ defmodule MWTClient.Sandbox.Policy do
     # covers the use only where each it names matches. What MWT couldn't
     # read counts against the use.
     attrs = Attributes.of(request)
+    matched = Map.new(listing, &{&1.id, Attributes.matches?(&1.attributes || %{}, attrs)})
 
     covering =
       Enum.filter(listing, fn grant ->
-        case Attributes.matches?(grant.attributes || %{}, attrs) do
+        case matched[grant.id] do
           true -> true
           false -> false
           # What MWT couldn't read counts against the use: a grant that
@@ -597,7 +598,7 @@ defmodule MWTClient.Sandbox.Policy do
     case Enum.split_with(on, &is_nil(cannot_go(request, &1, carried, made_carried))) do
       {[_ | _] = going, _cannot} ->
         going
-        |> Enum.map(&grant_say(request, &1, carried, made_carried, now))
+        |> Enum.map(&grant_say(request, &1, made_carried, now, matched[&1.id] == :unknown))
         |> most_permissive()
 
       # Each on grant covering it refuses where the value can't go at all:
@@ -646,7 +647,11 @@ defmodule MWTClient.Sandbox.Policy do
 
   # One grant over the credential the request carries, on: yes or ask
   # (`allow_or_ask/3`), about the request as the carrier it went in says.
-  defp grant_say(request, grant, _carried, made_carried, now) do
+  # A grant it covers only because MWT couldn't read what the grant is
+  # narrowed by (`unread?`: a GraphQL request's repository) asks with no
+  # pattern: the next request sent the same way may reach anything, so no
+  # allowance for uses like this one is offered, nor lets it through.
+  defp grant_say(request, grant, made_carried, now, unread?) do
     carriers = Grant.carriers(grant)
 
     carrier =
@@ -662,6 +667,7 @@ defmodule MWTClient.Sandbox.Policy do
     about = Describe.request(request)
     # A refresh carries the login in its body, not in a header.
     about = if carrier, do: Describe.carried_in(about, carrier), else: about
+    about = if unread?, do: %{about | pattern: nil}, else: about
     allow_or_ask(grant, now, about)
   end
 

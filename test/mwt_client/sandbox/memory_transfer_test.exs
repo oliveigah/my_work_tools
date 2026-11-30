@@ -52,6 +52,35 @@ defmodule MWTClient.Sandbox.MemoryTransferTest do
     assert {:error, _} = MemoryTransfer.prepare(1, %{files: %{"../.bashrc" => "x"}})
     assert {:error, _} = MemoryTransfer.prepare(1, %{files: %{"memory/LOG.txt" => 1}})
     assert {:error, _} = MemoryTransfer.prepare(1, %{other: true})
+
+    # Names the copy once took: none is OptMem's.
+    for path <- ["mise.toml", "docs/run.desktop", "memory/report.pdf", "memory/TREE/x"],
+        do: assert({:error, _} = MemoryTransfer.prepare(1, %{files: %{path => "x"}}), path)
+  end
+
+  test "an export never carries a copy its own import would refuse; it says why instead",
+       %{username: username} do
+    root = copy_of(username, %{"memory/LOG.txt" => record(0, "first")})
+
+    # Past 2 GiB, as a copy made before MWT held it there could be: sparse,
+    # so it takes no room, and never read.
+    path = Path.join(Workspace.memory(root), "memory.before-20261120T000000/LOG.txt")
+    File.mkdir_p!(Path.dirname(path))
+    {:ok, file} = :file.open(path, [:write, :raw, :binary])
+    {:ok, _at} = :file.position(file, 2 ** 31)
+    :ok = :file.write(file, "x")
+    :ok = :file.close(file)
+
+    assert {:error, message} = MemoryTransfer.export(username)
+    assert message =~ "holds more than 2 GiB, more than an import takes"
+    assert message =~ Workspace.memory(root)
+
+    out = Path.join(root, "out.mwtexport")
+
+    assert {:error, {:export_failed, "The VM's memory", ^message}} =
+             MWTClient.Transfer.export(username, out, participants: [MemoryTransfer])
+
+    refute File.exists?(out)
   end
 
   test "replacing sets the copy aside whole, and undoing an import into none leaves none",

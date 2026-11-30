@@ -34,6 +34,9 @@ defmodule MWTClient.Sandbox.Handoff do
     :base_commit,
     :landed,
     :summary_task,
+    # What its mwt handoff said of the project's checks at this revision
+    # (`checks/2`): the VM's word, nil when it said nothing (older ones).
+    :checks,
     body: "",
     status: :open,
     revision: 1,
@@ -99,8 +102,17 @@ defmodule MWTClient.Sandbox.Handoff do
           summary_group: non_neg_integer(),
           summary_task: String.t() | nil,
           summary: [MWTClient.Sandbox.SlotSummaries.entry()],
+          checks: checks(),
           timeline: [event()]
         }
+
+  @typedoc """
+  What a revision's `mwt handoff` said of the project's checks: they
+  passed in the VM (with the command they were), were skipped
+  (`--no-checks`), or none were set; `:not_run` for a revision MWT made
+  itself, catching it up; nil when it said nothing.
+  """
+  @type checks :: {:passed, String.t()} | :skipped | :none | :not_run | nil
 
   @type facts :: %{
           tip: String.t(),
@@ -234,6 +246,28 @@ defmodule MWTClient.Sandbox.Handoff do
       )
     )
   end
+
+  @doc """
+  What `mwt handoff` said of the checks (`said`: `passed`, `skipped` or
+  `none`), against the project's checks command as MWT has it: passed
+  only when there are checks to pass.
+
+      iex> MWTClient.Sandbox.Handoff.checks("passed", "mix precommit")
+      {:passed, "mix precommit"}
+      iex> MWTClient.Sandbox.Handoff.checks("passed", "")
+      :none
+      iex> MWTClient.Sandbox.Handoff.checks("skipped", "mix precommit")
+      :skipped
+      iex> MWTClient.Sandbox.Handoff.checks(nil, "mix precommit")
+      nil
+  """
+  @spec checks(term(), String.t()) :: checks()
+  def checks("passed", command) when is_binary(command) and command != "",
+    do: {:passed, command}
+
+  def checks(said, _command) when said in ["passed", "none"], do: :none
+  def checks("skipped", _command), do: :skipped
+  def checks(_said, _command), do: nil
 
   @doc "The agent's words, cleaned for showing: title, body, agent, thread and thread id."
   @spec words(map()) :: map()

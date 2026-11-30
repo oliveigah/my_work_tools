@@ -139,6 +139,119 @@ defmodule MWTClient.Sandbox.HandoffsPrunedBranchesTest do
     assert said =~ "Nothing to delete in app"
   end
 
+  # Gap closed: a worktree whose rebase stopped is on no branch until it
+  # ends, so a sweep read its task as in no worktree and deleted it, with
+  # its base and holder, while its thread resolved the conflicts; the
+  # handoff then failed at the rebase's end ("cannot lock ref").
+  test "a sweep keeps the branch a stopped catch-up rebases; the handoff goes on once resolved",
+       context do
+    %{username: username, repo: repo, mirror: mirror} = context
+    one = slot(mirror, 1)
+    {0, _} = worktree(username, one, "new", %{"name" => "edit-a", "thread_id" => "t1"})
+    File.write!(Path.join(one, "a.txt"), "one\nTWO from the VM\nthree\n")
+    run = cli(context, one, [{"CLAUDE_CODE_SESSION_ID", "t1"}])
+    assert {_, 0} = run.(["handoff", "--title", "feat(a): edit a"])
+
+    # Your master moves under it, and you ask its thread to catch up.
+    commit(repo, [{"a.txt", "one\ntwo from you\nthree\n"}], "your edit")
+    assert {stopped, 1} = run.(["handoff"])
+    assert stopped =~ "stopped at conflicts in:\n  a.txt"
+
+    # Meanwhile another thread takes a slot, which sweeps the branches.
+    {0, _} = worktree(username, slot(mirror, 2), "new", %{"name" => "other-task"})
+    assert git(mirror, ["branch", "--list", "edit-a"]) =~ "edit-a"
+    assert git(mirror, ["config", "--get", "branch.edit-a.mwt-thread"]) == "t1\n"
+
+    File.write!(Path.join(one, "a.txt"), "one\ntwo from you, TWO from the VM\nthree\n")
+    git(one, ["add", "a.txt"])
+    assert {handed, 0} = run.(["handoff"])
+    assert handed =~ "Continued the rebase you resolved."
+    assert handed =~ "Updated handoff #1 (revision 2)"
+    assert git(one, ["branch", "--show-current"]) == "edit-a\n"
+  end
+
+  test "a slot whose rebase stopped keeps its task: a new thread there resumes it", context do
+    %{username: username, repo: repo, mirror: mirror} = context
+    one = slot(mirror, 1)
+    {0, _} = worktree(username, one, "new", %{"name" => "edit-a", "thread_id" => "old"})
+    File.write!(Path.join(one, "a.txt"), "one\nTWO from the VM\nthree\n")
+    commit(repo, [{"a.txt", "one\ntwo from you\nthree\n"}], "your edit")
+    old = cli(context, one, [{"CLAUDE_CODE_SESSION_ID", "old"}])
+    assert {_, 1} = old.(["handoff", "--title", "feat(a): edit a"])
+
+    assert [{"slot-1", "edit-a", false} | _] = states(username)
+
+    new = cli(context, one, [{"CLAUDE_CODE_SESSION_ID", "new"}])
+    assert {said, 0} = new.(["project"])
+    assert said =~ "which another thread holds for its task edit-a"
+    assert said =~ "edit-a, based on master, in a rebase that stopped"
+
+    assert {said, 1} = new.(["worktree", "new", "other-task", "--from", "master"])
+    assert said =~ "Another thread holds slot-1, for its task edit-a"
+
+    assert {said, 0} = new.(["worktree", "resume", "edit-a"])
+    assert said =~ "this thread holds it now"
+    assert git(mirror, ["config", "--get", "branch.edit-a.mwt-thread"]) == "new\n"
+
+    assert {1, freed} = worktree(username, one, "free", %{"thread_id" => "new"})
+    assert freed =~ "slot-1 is in a rebase of edit-a that stopped"
+  end
+
+  # Gap closed: closing deleted the branch and its base, so the guide's
+  # reset left the slot on no branch with the work, and resume refused it
+  # ("commit or discard it").
+  test "came too soon and closed: resume before or after the reset keeps the work on its branch",
+       context do
+    %{username: username, mirror: mirror} = context
+    one = slot(mirror, 1)
+    {0, _} = worktree(username, one, "new", %{"name" => "edit-a", "thread_id" => "t1"})
+    File.write!(Path.join(one, "a.txt"), "one\nTWO\nthree\n")
+    run = cli(context, one, [{"CLAUDE_CODE_SESSION_ID", "t1"}])
+    assert {handed, 0} = run.(["handoff", "--title", "feat(a): edit a"])
+    assert handed =~ "if your slot is on no branch then, mwt worktree resume edit-a first"
+    {:ok, _} = Handoffs.close(username, 1)
+    assert git(one, ["branch", "--show-current"]) == ""
+
+    # The reset first, then resume: the branch is made again there, the work kept.
+    git(one, ["reset", String.trim(git(one, ["merge-base", "HEAD", "host-origin/master"]))])
+    assert {said, 0} = run.(["worktree", "resume", "edit-a"])
+    assert said =~ "Put the branch edit-a, as it was, in slot-1"
+    assert git(one, ["branch", "--show-current"]) == "edit-a\n"
+    assert git(one, ["status", "--short"]) == " M a.txt\n"
+    assert sha(one, "HEAD") == sha(one, "host-origin/master")
+
+    assert git(one, ["config", "--get", "branch.edit-a.mwt-base"]) ==
+             "refs/remotes/host-origin/master\n"
+
+    # As the guide says now: resume first, then the reset.
+    assert {_, 0} = run.(["handoff", "--title", "feat(a): edit a"])
+    %{id: id} = Enum.find(handoffs(username), &(&1.status == :open))
+    {:ok, _} = Handoffs.close(username, id)
+    assert {_, 0} = run.(["worktree", "resume", "edit-a"])
+    base = String.trim(git(one, ["config", "--get", "branch.edit-a.mwt-base"]))
+    git(one, ["reset", String.trim(git(one, ["merge-base", "HEAD", base]))])
+    assert git(one, ["branch", "--show-current"]) == "edit-a\n"
+    assert git(one, ["status", "--short"]) == " M a.txt\n"
+  end
+
+  test "resume never takes another task's work on no branch", context do
+    %{username: username, mirror: mirror} = context
+    one = slot(mirror, 1)
+    {0, _} = worktree(username, one, "new", %{"name" => "edit-a"})
+    commit(one, [{"a.txt", "edited\n"}], "edit a")
+    {0, _} = Channel.answer("handoff", ask(one), username)
+    {:ok, _} = Handoffs.close(username, 1)
+
+    # Work of someone's on no branch, not at one of edit-a's commits.
+    commit(one, [{"b.txt", "elsewhere\n"}], "elsewhere")
+    git(one, ["switch", "-q", "--detach"])
+    File.write!(Path.join(one, "c.txt"), "someone's\n")
+    git(one, ["add", "c.txt"])
+    assert {1, said} = worktree(username, one, "resume", %{"name" => "edit-a"})
+    assert said =~ "has uncommitted work"
+    assert git(mirror, ["branch", "--list", "edit-a"]) == ""
+  end
+
   test "pruning needs the VM", %{username: username} do
     StandIns.remove_guest(username)
     assert {:error, :vm_not_running} = Projects.prune_branches(username, "app")

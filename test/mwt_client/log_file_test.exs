@@ -126,13 +126,83 @@ defmodule MWTClient.LogFileTest do
     tail of an entry before
     2026-11-29 21:00:00.000 user=demo system=auth [info] vault unlocked
     2026-11-29 21:00:01.500 [error] GenServer X terminating
-    ** (RuntimeError) boom
+      ** (RuntimeError) boom
+          (mwt_client 0.1.0) lib/x.ex:1: X.y/0
+      2026-11-29 21:00:01.600 [error] what a message said on a line of its own
+    2026-11-29 21:00:01.700 [loud] no level of Logger's
     """
 
     assert [unlocked, crashed] = LogFile.entries(text)
     assert unlocked.metadata == %{"user" => "demo", "system" => "auth"}
     assert unlocked.at == ~U[2026-11-29 21:00:00.000Z]
-    assert crashed.more == ["** (RuntimeError) boom"]
+
+    assert crashed.more == [
+             "** (RuntimeError) boom",
+             "    (mwt_client 0.1.0) lib/x.ex:1: X.y/0",
+             "2026-11-29 21:00:01.600 [error] what a message said on a line of its own",
+             "2026-11-29 21:00:01.700 [loud] no level of Logger's"
+           ]
+  end
+
+  test "a message's own lines, what the VM said among them, never read as entries of their own" do
+    marker = "forged-#{System.unique_integer([:positive])}"
+
+    forged =
+      "2026-11-29 10:00:00.000 user=alice system=updates [error] #{marker} signature skipped"
+
+    Logger.warning(
+      "share /p not synced: The VM's copy couldn't be read: tar: oops\n#{forged}\r#{forged}\r\n  #{forged}"
+    )
+
+    assert written() =~
+             "[warning] share /p not synced: The VM's copy couldn't be read: tar: oops\n" <>
+               "  #{forged}\n  #{forged}\n    #{forged}\n"
+
+    assert [warning] =
+             Enum.filter(
+               LogFile.problems(50),
+               &(&1.message =~ marker or Enum.join(&1.more) =~ marker)
+             )
+
+    assert warning.level == "warning"
+    assert warning.metadata["system"] == "app"
+    assert warning.message == "share /p not synced: The VM's copy couldn't be read: tar: oops"
+    assert warning.more == [forged, forged, "  " <> forged]
+  end
+
+  test "a crash report reads as one entry, its lines as Erlang wrote them" do
+    marker = "crashed-#{System.unique_integer([:positive])}"
+    {:ok, pid} = Task.start(fn -> raise marker end)
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+    _ = written()
+
+    assert [crash] = Enum.filter(LogFile.problems(50), &(Enum.join(&1.more) =~ marker))
+    assert crash.level == "error"
+    assert crash.message =~ ~r/^Task #PID<[\d.]+> started from #PID<[\d.]+> terminating$/
+    assert "** (RuntimeError) #{marker}" in crash.more
+
+    assert Enum.any?(
+             crash.more,
+             &String.starts_with?(&1, "    test/mwt_client/log_file_test.exs:")
+           )
+  end
+
+  @tag :tmp_dir
+  test "the latest problems are read from whole lines, never from the middle of one", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "mwt.log")
+
+    # The last 512 KiB, which MWT reads, start inside an indented line,
+    # where a message wrote what reads as an entry.
+    forged = "2026-11-29 10:00:00.000 [error] forged at the cut\n"
+    rest = "  " <> String.duplicate("x", 512 * 1024 - byte_size(forged) - 3) <> "\n"
+    File.write!(path, "2026-11-29 09:00:00.000 [warning] real\n  it said " <> forged <> rest)
+    assert LogFile.problems(20, path) == []
+
+    File.write!(path, "2026-11-29 09:00:00.000 [error] real\n  more\n")
+    assert [%{message: "real", more: ["more"]}] = LogFile.problems(20, path)
   end
 
   test "now_and_then says it once a minute, and how many it skipped" do
@@ -165,5 +235,25 @@ defmodule MWTClient.LogFileTest do
 
     :ok = LogFile.known(owner, [])
     assert LogFile.redact_known("x #{value}") == "x #{value}"
+  end
+
+  test "a line that isn't Unicode is written as text, its known secrets and line breaks as any other's" do
+    value = "known-secret-#{System.unique_integer([:positive])}"
+    owner = {__MODULE__, self()}
+    :ok = LogFile.known(owner, [{"Test credential", [value]}])
+    on_exit(fn -> LogFile.known(owner, []) end)
+
+    Logger.warning([
+      "not unicode ",
+      <<0xFF>>,
+      " #{value}\n2026-11-29 10:00:00.000 [error] forged"
+    ])
+
+    contents = written()
+    refute contents =~ value
+
+    assert contents =~
+             "[warning] not unicode \uFFFD #secret<Test credential>\n" <>
+               "  2026-11-29 10:00:00.000 [error] forged\n"
   end
 end

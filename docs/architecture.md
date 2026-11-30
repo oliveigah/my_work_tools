@@ -128,6 +128,11 @@ unlocks and after everyone locks, and it can't be encrypted.
   Content travels between processes sealed
   (`MWTClient.Sealed`), so a crash prints which request it was, not what
   it carried.
+- **One entry starts one line.** Every line of an entry after its first
+  is indented, so nothing in a message, the VM's output included, can
+  read as an entry of its own. A line that isn't Unicode is written with
+  its bad bytes replaced, never raw: a formatter that fails has its
+  event written as it was, secrets and all.
 - **Its settings are the app's** (Storage, in Preferences): how much it
   records, for how many days and in how many MB. Detailed raises MWT's own
   modules to debug, never Phoenix's or LiveView's, whose debug lines carry
@@ -175,8 +180,10 @@ programs running as you, beyond what
   and building them runs what they hold. Your review is the check.
 - **A value MWT can't read:** in a connection it tunnels unread, or
   encoded before it is sent (base64, in pieces).
-- **What survives in Home.** A planted `~/.bashrc` or agent hook
-  outlives a recreate that keeps Home; starting empty is the real reset.
+- **What survives in Home, and in memory.** A planted `~/.bashrc` or
+  agent hook outlives a recreate that keeps Home, and text planted in the
+  VM's memory one that keeps its memory, which agents read as what to do:
+  starting both empty is the real reset.
 
 ### The picture
 
@@ -241,9 +248,13 @@ network card, which msb doesn't offer.
   browser asks with or without an agent at work: a login Zed's agent
   panel starts has none. Every open asks (`Grant.always_asks?`), and only
   http and https pages open, never one on loopback, which here would be
-  your own programs. A login's redirect to `127.0.0.1:PORT` finds MWT
-  listening on that port here for one request, whose path and query alone
-  go into the VM; your browser gets MWT's own page. A forward of the port
+  your own programs: MWT reads the site as a browser does, refuses one
+  percent-encoded, and opens the URL as it read it, which the card shows.
+  A login's redirect to `127.0.0.1:PORT` finds MWT listening on that port
+  here for one request, refused when another program holds that port on
+  either loopback, or when the URL names more than one redirect_uri,
+  whose path and query alone go into the VM; your browser gets MWT's own
+  page. A forward of the port
   would hand the VM every cookie your browser keeps for loopback, and put
   the VM's page beside MWT's.
 
@@ -413,7 +424,13 @@ is an adapter shipped with MWT (`Sandbox.Adapter`), never a plugin.
   never share one.
 - **No rules by method or path built into MWT:** what a request does
   depends on the API. From a card you allow uses like this one, or every
-  use of the grant, for a while.
+  use of the grant, for a while. A request a grant covers only because
+  MWT couldn't read what the grant is narrowed by (a GraphQL request's
+  repository) has nothing like it: the next one sent the same way may
+  reach anything, so it is allowed once or not at all, and every use,
+  which makes the grant one that covers no such request, leaves its card
+  waiting for you. A push is like another that updates the same refs the
+  same way.
 - **Agents propose, you decide.** When no grant fits, an agent proposes a
   resource or a grant (`mwt propose`). It lands off and tagged, never
   with a value, an approval mode or a start setting, and is accepted
@@ -503,7 +520,10 @@ the VM                           your machine                  a Git server
   done on it since. Opening an existing checkout hands it to Zed while
   host ref checks and mirror maintenance have their own schedule.
 - **Worktree slots** hold one task each: slot-0 is the clone itself, the
-  others its worktrees. Builds stay warm and Zed's paths never move.
+  others its worktrees. Builds stay warm and Zed's paths never move. A
+  slot whose rebase stopped is on no branch until it ends, yet the
+  branch it rebases is still its task: its holder and base stay, and no
+  sweep deletes it.
 - **A review is someone's work as uncommitted changes in a slot.**
   `mwt review` puts a pull request, a branch or a commit on a branch
   `review-…` at where it parts from the branch it merges into, always
@@ -530,9 +550,13 @@ the VM                           your machine                  a Git server
   only when you ask. `mwt handoff` does every step that needs no
   judgment: fetch, commit, rebase onto the base, run the project's
   checks, send. Until then the work stays uncommitted, for you to review
-  in Zed.
-- **Landing** is a fast-forward to the handoff's own commit, the one its
-  checks ran on, when the branch hasn't moved; otherwise one commit on
+  in Zed. A run that stops after committing folds the next one's changes
+  into that commit, so a stop never leaves two commits with one title.
+  Each revision carries what its `mwt handoff` said of the checks
+  (passed, skipped, none set), the VM's word, which the landing shows; a
+  catch-up MWT makes itself runs none.
+- **Landing** is a fast-forward to the handoff's own commit, the one it
+  handed off, when the branch hasn't moved; otherwise one commit on
   top. It moves the branch with a compare-and-swap, never over your
   changes, and no hook runs. The handoff's `.gitattributes` are the VM's,
   so no merge driver or filter of yours runs on its files: the merge is
@@ -573,9 +597,15 @@ the VM                           your machine                  a Git server
   again, summaries and all, so nothing is compressed twice. Agents aren't
   told: keeping it is MWT's work. The copy only ever gains: a file that
   grew takes its new bytes, one changed otherwise is set aside first
-  (`optmem.before-…`), and one the VM removed stays. A VM whose memory is
-  empty takes the copy at boot, which is how it survives a lost disk or a
-  new machine, and exports carry it. Your own memory is none of it: MWT
+  (`optmem.before-…`), and one the VM removed stays. So it is held, whole,
+  to what an import takes (20,000 files, 2 GiB), past which nothing more
+  comes and the Overview says why: an export that carries it always
+  imports. It takes only OptMem's own files, only while OptMem is on, in
+  folders only you can open, since it is the VM writing on this machine.
+  A VM whose memory is empty takes the copy at boot, which is how it
+  survives a lost disk or a new machine, and exports carry it. Recreating
+  the VM can start its memory empty: what it remembered and the copy are
+  set aside, never deleted, and neither comes back. Your own memory is none of it: MWT
   never merges the two (that is yours to do, outside MWT, from the plain
   files), and reads yours only when you ask a VM to start from it.
   *Not chosen:* syncing the two memories. Each sync replaced the VM's

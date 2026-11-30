@@ -66,14 +66,15 @@ defmodule MWTClient.Sandbox do
 
     * `home` - `:keep` it, go back to `{:snapshot, id}`, or start `:empty`;
     * `cache` - `:keep` it or `:clear` it;
-    * `seed_memory` - start the VM's memory from a copy of yours.
+    * `memory` - `:keep` the VM's memory, start it from a copy of yours
+      (`:mine`), or start it `:empty`, it and MWT's copy set aside.
 
   Home is copied into a snapshot first whenever it holds anything.
   """
   @type create_options :: %{
           optional(:home) => :keep | :empty | {:snapshot, String.t()},
           optional(:cache) => :keep | :clear,
-          optional(:seed_memory) => boolean()
+          optional(:memory) => :keep | :mine | :empty
         }
 
   @doc "Subscribes the caller to every change."

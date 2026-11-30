@@ -6,7 +6,7 @@
   "icon": "git-branch",
   "blurb": "gh, git over HTTPS and the GitHub API, on one repository only.",
   "guide": [
-    "MWT reads the repository from each request's URL: the REST API's /repos/OWNER/NAME and git's /OWNER/NAME. A GraphQL query names it in its body, which MWT doesn't read as a repository: it is refused.",
+    "MWT reads the repository from each request's URL: the REST API's /repos/OWNER/NAME and git's /OWNER/NAME. A GraphQL query names it in its body, which MWT doesn't read as a repository: while the grant asks, each one asks you, and can only be allowed once; once it goes through without asking, it is refused.",
     "Requests that name no repository (your user, search) aren't covered: add another grant for them if a task needs them."
   ],
   "fill": [

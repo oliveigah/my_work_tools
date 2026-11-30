@@ -104,6 +104,40 @@ defmodule MWTClient.Sandbox.BrowserOpenTest do
              List.keyfind(rows, "Answered", 0)
   end
 
+  test "what opens is what the card shows: the URL as MWT read it", context do
+    {_stdout, _stderr, 0} = xdg_open(context, "https://docs.example/a\\b?q=[1]|{x}")
+    read = "https://docs.example/a%5Cb?q=%5B1%5D%7C%7Bx%7D"
+
+    card = open_card(context.username)
+    assert {"URL", read} in card.facts
+    assert :ok = Sandbox.decide(context.username, card.id, :allow_once)
+    assert_receive {:opened, ^read}
+  end
+
+  test "a way back whose listener ends without saying how ends the wait, and says so",
+       context do
+    port = free_port()
+
+    StandIns.put_guest(context.username, %{
+      run: fn _words, _seconds, _max -> raise "the listener ends here" end
+    })
+
+    redirect = URI.encode_www_form("http://127.0.0.1:#{port}/")
+
+    assert {_output, 0} =
+             mwt(context, ["open", "https://accounts.example/o/auth?redirect_uri=#{redirect}"])
+
+    card = open_card(context.username)
+    assert :ok = Sandbox.decide(context.username, card.id, :allow_once)
+    assert_receive {:opened, _url}
+
+    # Passing it on, the listener dies: the browser gets MWT's page, and
+    # the ask doesn't wait until MWT locks.
+    assert Req.get!("http://127.0.0.1:#{port}/?code=x", retry: false).status == 410
+    assert {text, 1} = until_settled(context, card.id, &(&1 =~ "stopped listening"))
+    assert text =~ "MWT stopped listening on port #{port}"
+  end
+
   test "a login's way back that didn't reach the VM still shows what MWT tried to pass on",
        context do
     port = free_port()
@@ -138,6 +172,18 @@ defmodule MWTClient.Sandbox.BrowserOpenTest do
     # On the user's machine, loopback is their own programs.
     assert {output, 1} = mwt(context, ["open", "http://127.0.0.1:4000/tools/sandbox"])
     assert output =~ "That URL is on loopback"
+
+    assert {output, 1} = mwt(context, ["open", "http://%31%32%37.0.0.1:4111/"])
+    assert output =~ "MWT doesn't open URLs with % in their site"
+
+    assert {output, 1} = mwt(context, ["open", "http://0x0:4111/"])
+    assert output =~ "That URL is on loopback"
+
+    two =
+      "https://login.example/?redirect_uri=http://127.0.0.1:1/&redirect_uri=http://127.0.0.1:2/"
+
+    assert {output, 1} = mwt(context, ["open", two])
+    assert output =~ "more than one redirect_uri"
 
     assert {output, 1} = mwt(context, ["open", "--version"])
     assert output =~ "use mwt open URL"

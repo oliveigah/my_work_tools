@@ -114,7 +114,8 @@ defmodule MWTClient.LogFile do
                    metadata: [:user, :system, :request_id],
                    utc_log: true,
                    colors: [enabled: false]
-                 )
+                 ),
+                 indent: true
                )
            }) do
       app_level(settings)
@@ -580,12 +581,12 @@ defmodule MWTClient.LogFile do
   end
 
   @doc """
-  The latest problems (warnings and errors) in the file being written,
-  newest first: what a look at the log starts with.
+  The latest problems (warnings and errors) in the file being written, or
+  in the file at `path`, newest first: what a look at the log starts with.
   """
-  @spec problems(pos_integer()) :: [entry()]
-  def problems(limit \\ 20) do
-    path()
+  @spec problems(pos_integer(), Path.t()) :: [entry()]
+  def problems(limit \\ 20, path \\ path()) do
+    path
     |> tail()
     |> entries()
     |> Enum.filter(&(&1.level in @problems))
@@ -593,15 +594,27 @@ defmodule MWTClient.LogFile do
     |> Enum.reverse()
   end
 
+  # Whole lines only: read from the byte before, a stretch starts after
+  # the first line break in it, so never in the middle of a line, where a
+  # message's text could read as an entry's start.
   defp tail(path) do
     with {:ok, io} <- :file.open(path, [:read, :binary, :raw]),
          {:ok, size} <- :file.position(io, :eof) do
-      from = max(size - @tail, 0)
+      from = max(size - @tail - 1, 0)
 
       data =
         case :file.pread(io, from, size - from) do
-          {:ok, data} -> data
-          _eof -> ""
+          {:ok, data} when from > 0 ->
+            case :binary.split(data, "\n") do
+              [_partial, rest] -> rest
+              [_partial] -> ""
+            end
+
+          {:ok, data} ->
+            data
+
+          _eof ->
+            ""
         end
 
       :ok = :file.close(io)
@@ -611,7 +624,12 @@ defmodule MWTClient.LogFile do
     end
   end
 
-  @doc "The entries in a stretch of the log, in order; lines before the first one go."
+  @doc """
+  The entries in a stretch of the log, in order; lines before the first one
+  go. An entry starts at a line's first character, its time and level
+  there; the lines of its message after the first are indented
+  (`MWTClient.LogFile.Formatter`), and come in `more` without it.
+  """
   @spec entries(binary()) :: [entry()]
   def entries(text) do
     text
@@ -621,14 +639,17 @@ defmodule MWTClient.LogFile do
         {%{} = entry, acc} -> [entry | acc]
         {nil, []} -> acc
         {nil, [entry | rest]} when line == "" -> [entry | rest]
-        {nil, [entry | rest]} -> [%{entry | more: [line | entry.more]} | rest]
+        {nil, [entry | rest]} -> [%{entry | more: [unindented(line) | entry.more]} | rest]
       end
     end)
     |> Enum.reverse()
     |> Enum.map(&%{&1 | more: &1.more |> Enum.take(200) |> Enum.reverse()})
   end
 
-  @start ~r/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) (.*?)\[(\w+)\] (.*)$/
+  defp unindented("  " <> line), do: line
+  defp unindented(line), do: line
+
+  @start ~r/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) (.*?)\[(debug|info|notice|warning|error|critical|alert|emergency)\] (.*)$/
 
   defp entry_start(line) do
     with [_, at, metadata, level, message] <- Regex.run(@start, String.trim_trailing(line)),

@@ -903,7 +903,12 @@ defmodule MWTClientWeb.SandboxLive do
           _keep -> :keep
         end,
       cache: if(choices["cache"] == "clear", do: :clear, else: :keep),
-      seed_memory: choices["seed_memory"] == "true"
+      memory:
+        case choices["memory"] do
+          "mine" -> :mine
+          "empty" -> :empty
+          _keep -> :keep
+        end
     }
 
     fun =
@@ -2984,7 +2989,7 @@ defmodule MWTClientWeb.SandboxLive do
          |> refresh()
          |> assign_handoff()
          |> put_notice(:success, "Caught up with #{handoff.base_branch}",
-           body: "Revision #{handoff.revision}: it lands as it is. Its checks ran before that."
+           body: "Revision #{handoff.revision}: it lands as it is. No checks ran on it."
          )}
 
       {:error, reason} ->

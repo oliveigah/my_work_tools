@@ -39,6 +39,8 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
+
   alias MWTClient.Sandbox.{
     CopyBack,
     EventDetails,
@@ -467,7 +469,7 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
   end
 
   def finished(state, {:error, message}) do
-    Logger.warning("share sync failed: #{message}")
+    Logger.warning("share sync failed: #{Redact.scrub(message)}")
     answer(state, running_waiters(state), {:error, "The sync failed: " <> message})
     state |> done() |> start()
   end
@@ -488,7 +490,8 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
     for {path, record} <- records,
         error = record.status.error,
         error != get_in(state.sync, [path, :status, :error]) do
-      Logger.warning("share #{path} not synced: #{error}")
+      # The VM's words among them: on one line, cut short.
+      Logger.warning("share #{path} not synced: #{Redact.scrub(error)}")
     end
 
     :ok
@@ -750,11 +753,13 @@ defmodule MWTClient.Sandbox.Server.ShareSync do
             progress: Map.get(state.sync_progress, from_vm),
             due?: due?.(from_vm)
           },
-          # MWT's copy of the VM's memory (`MemoryCopy`): its last status.
+          # MWT's copy of the VM's memory (`MemoryCopy`): its last status,
+          # and none made while OptMem is off.
           optmem: %{
             path: Workspace.memory(root),
             status: with(%{status: status} <- Map.get(state, :memory_copy), do: status),
-            running?: :memory_copy in Map.values(state.tasks)
+            running?: :memory_copy in Map.values(state.tasks),
+            off?: not MWTClient.Sandbox.Settings.optmem?(state.settings)
           }
         }
 

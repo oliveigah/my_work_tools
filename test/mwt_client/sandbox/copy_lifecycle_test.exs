@@ -235,7 +235,7 @@ defmodule MWTClient.Sandbox.CopyLifecycleTest do
           snapshots: [],
           taken: nil,
           booted: nil,
-          options: %{home: :keep, cache: :keep, seed_memory: false}
+          options: %{home: :keep, cache: :keep, memory: :keep}
         }
       end)
     end)

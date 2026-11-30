@@ -17,11 +17,12 @@ defmodule MWTClient.Sandbox.Browser.Callback do
   It listens on `127.0.0.1` and, when the redirect names `localhost` or
   `[::1]`, on `::1` too where this machine has it, until a request came,
   for at most `:timeout` (10 minutes), and stops with its owner, the
-  identity's sandbox server. A port something here listens on already
-  can't be used: `start/1` says so before the URL is opened, since the
-  login would reach that program instead. A connection that sends no
-  request (a browser's preconnect) is waited on for 10 seconds and doesn't
-  count, nor does a request other than a GET, which a redirect never is.
+  identity's sandbox server. A port something here listens on already,
+  on either loopback the browser may go to, can't be used: `start/1` says
+  so before the URL is opened, since the login would reach that program
+  instead. A connection that sends no request (a browser's preconnect) is
+  waited on for 10 seconds and doesn't count, nor does a request other
+  than a GET, which a redirect never is.
   """
 
   @timeout :timer.minutes(10)
@@ -103,21 +104,10 @@ defmodule MWTClient.Sandbox.Browser.Callback do
       reuseaddr: true
     ]
 
-    case :gen_tcp.listen(port, [ip: {127, 0, 0, 1}] ++ options) do
-      {:ok, socket} ->
-        # The other loopback only for a name that may lead there, and only
-        # where this machine has it.
-        ipv6 =
-          with true <- host in ["localhost", "::1"],
-               {:ok, socket} <-
-                 :gen_tcp.listen(port, [:inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}] ++ options) do
-            [socket]
-          else
-            _ -> []
-          end
-
-        {:ok, [socket | ipv6]}
-
+    with {:ok, socket} <- :gen_tcp.listen(port, [ip: {127, 0, 0, 1}] ++ options),
+         {:ok, ipv6} <- other_loopback(port, host, options, socket) do
+      {:ok, [socket | ipv6]}
+    else
       {:error, :eaddrinuse} ->
         {:error,
          "Something on your machine already listens on port #{port}, where this sign-in comes back: " <>
@@ -130,6 +120,25 @@ defmodule MWTClient.Sandbox.Browser.Callback do
         {:error, "MWT couldn't listen on port #{port} for the sign-in coming back (#{reason})."}
     end
   end
+
+  # The other loopback only for a name that may lead there, and only where
+  # this machine has it. A browser sent to `localhost` may try `[::1]`
+  # first: a port in use there is in use, as on 127.0.0.1.
+  defp other_loopback(port, host, options, ipv4) when host in ["localhost", "::1"] do
+    case :gen_tcp.listen(port, [:inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}] ++ options) do
+      {:ok, socket} ->
+        {:ok, [socket]}
+
+      {:error, reason} when reason in [:eafnosupport, :eaddrnotavail] ->
+        {:ok, []}
+
+      {:error, reason} ->
+        :gen_tcp.close(ipv4)
+        {:error, reason}
+    end
+  end
+
+  defp other_loopback(_port, _host, _options, _ipv4), do: {:ok, []}
 
   defp accept(socket, server) do
     case :gen_tcp.accept(socket) do

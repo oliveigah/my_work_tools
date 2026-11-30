@@ -14,6 +14,7 @@ defmodule MWTClient.Sandbox.Server.Grants do
   alias MWTClient.Sandbox.{
     Allowance,
     Approval,
+    Attributes,
     Credential,
     Destinations,
     Dns,
@@ -61,11 +62,11 @@ defmodule MWTClient.Sandbox.Server.Grants do
       state.approvals
       |> Enum.filter(fn other ->
         other.status == :waiting and grant.id in Approval.grant_ids(other) and
-          Policy.settles?(other, allowance, now) and
+          settles?(grant, other, allowance, now) and
           Enum.all?(Approval.grant_ids(other) -- [grant.id], fn id ->
             case Enum.find(state.grants, &(&1.id == id)) do
               %Grant{} = g ->
-                Enum.any?(g.allowances, &Policy.settles?(other, &1, now))
+                Enum.any?(g.allowances, &settles?(g, other, &1, now))
 
               nil ->
                 true
@@ -101,6 +102,25 @@ defmodule MWTClient.Sandbox.Server.Grants do
     |> Enum.reduce(state, &HostRuns.auto_approve(&2, &1))
     |> State.changed()
   end
+
+  # Whether `allowance`, over `grant`, lets through the use the waiting
+  # card `approval` holds (`Policy.settles?/3`). Every use makes the grant
+  # go through unasked, and a grant that does covers no request whose
+  # attributes it is narrowed by MWT couldn't read (`Policy.decide/3`): a
+  # card holding one, as a GraphQL batch on a grant for queries only, waits
+  # on for your own decision, as a new one sent the same way is refused.
+  defp settles?(grant, approval, %Allowance{pattern: :all} = allowance, now),
+    do: Policy.settles?(approval, allowance, now) and not unread?(grant, approval)
+
+  defp settles?(_grant, approval, allowance, now), do: Policy.settles?(approval, allowance, now)
+
+  defp unread?(%Grant{attributes: attributes}, %Approval{request: request})
+       when is_map(attributes) and map_size(attributes) > 0 do
+    # A card holding no request MWT can read again counts as unread.
+    not is_map(request) or Attributes.matches?(attributes, Attributes.of(request)) == :unknown
+  end
+
+  defp unread?(_grant, _approval), do: false
 
   @doc """
   Saves a grant an agent proposed (`MWTClient.Sandbox.Server.Approvals.proposal/2`):

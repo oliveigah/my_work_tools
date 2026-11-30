@@ -825,6 +825,9 @@ defmodule MWTClientWeb.TransferLive do
   defp message({:invalid_section, _label, reason}) when is_binary(reason), do: reason
   defp message({:invalid_section, label, _reason}), do: "The #{label} in this file is damaged."
 
+  defp message({:export_failed, label, reason}) when is_binary(reason),
+    do: "The #{label} could not be exported, so nothing was: #{reason}"
+
   defp message({:export_failed, label, _reason}),
     do: "The #{label} could not be read, so nothing was exported."
 

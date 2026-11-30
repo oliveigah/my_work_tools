@@ -6,6 +6,8 @@ defmodule MWTClient.Sandbox.HandoffCatchingUpTest do
 
   alias MWTClient.Sandbox.{Channel, HandoffStore, Handoffs, Projects, Server}
 
+  doctest MWTClient.Sandbox.Handoff, only: [checks: 2]
+
   test "the CLI fetches, commits the work and catches up by rebasing onto host-origin", context do
     %{username: username, repo: repo} = context
     {_project, tree} = project_with_worktree(context)
@@ -22,7 +24,8 @@ defmodule MWTClient.Sandbox.HandoffCatchingUpTest do
     assert words =~ "Handed off"
     assert sha(tree, "HEAD~1") == host
     assert git(tree, ["log", "-1", "--format=%s"]) == "Edit a\n"
-    assert [%{head: head, stats: %{behind: 0, commits: 1}}] = handoffs(username)
+    assert [%{head: head, stats: %{behind: 0, commits: 1}, checks: checks}] = handoffs(username)
+    assert checks == {:passed, "test -f host.txt"}
     assert head == sha(tree, "HEAD")
 
     # It lands as it is: your master moves to that very commit.
@@ -36,7 +39,7 @@ defmodule MWTClient.Sandbox.HandoffCatchingUpTest do
     run = cli(context, tree)
     File.write!(Path.join(tree, "a.txt"), "first\n")
     assert {_, 0} = run.(["handoff", "--title", "The fix"])
-    [%{head: first}] = handoffs(username)
+    [%{head: first, checks: :none}] = handoffs(username)
 
     File.write!(Path.join(tree, "a.txt"), "second\n")
     assert {words, 0} = run.(["handoff"])
@@ -141,6 +144,51 @@ defmodule MWTClient.Sandbox.HandoffCatchingUpTest do
 
     assert Handoffs.explain(reason) =~ "Ask its thread, in Zed, to catch up"
     assert [^before] = handoffs(username)
+  end
+
+  # Gap closed: the run that stopped had committed the work already, and
+  # the next one, with no handoff to fold into, added a second commit with
+  # the same title, which a fast-forward landing kept.
+  test "a first handoff stopped by its checks folds the fix into the commit it made", context do
+    %{username: username} = context
+    {_project, tree} = project_with_worktree(context)
+    File.write!(Path.join(tree, "a.txt"), "edited\n")
+    {:ok, _} = Projects.update(username, "app", %{"checks" => "test -f fixed.txt"})
+    run = cli(context, tree)
+
+    assert {words, 1} = run.(["handoff", "--title", "feat(a): edit a"])
+    assert words =~ "Committed what was uncommitted: feat(a): edit a"
+    assert words =~ "checks failed"
+
+    File.write!(Path.join(tree, "fixed.txt"), "ok\n")
+    git(tree, ["add", "fixed.txt"])
+
+    # Run again as it was, or with no title: it keeps the one it committed with.
+    assert {words, 0} = run.(["handoff"])
+    assert words =~ "Folded what was uncommitted into the commit the last mwt handoff made"
+    assert git(tree, ["log", "--format=%s", "host-origin/master..HEAD"]) == "feat(a): edit a\n"
+    assert [%{title: "feat(a): edit a", stats: %{commits: 1, files: 2}}] = handoffs(username)
+
+    # Once sent, the next change is a revision of the handoff, as before.
+    File.write!(Path.join(tree, "a.txt"), "edited again\n")
+    assert {words, 0} = run.(["handoff", "--no-checks"])
+    assert words =~ "Folded what was uncommitted into the handoff's commit"
+    assert [%{revision: 2, checks: :skipped}] = handoffs(username)
+  end
+
+  test "checks that change files: the next run folds those changes into the same commit",
+       context do
+    %{username: username} = context
+    {_project, tree} = project_with_worktree(context)
+    File.write!(Path.join(tree, "a.txt"), "edited\n")
+    {:ok, _} = Projects.update(username, "app", %{"checks" => "printf 'formatted\\n' > a.txt"})
+    run = cli(context, tree)
+
+    assert {words, 1} = run.(["handoff", "--title", "feat(a): edit a"])
+    assert words =~ "the checks passed but changed these files"
+    assert {_words, 0} = run.(["handoff", "--title", "feat(a): edit a"])
+    assert git(tree, ["log", "--format=%s", "host-origin/master..HEAD"]) == "feat(a): edit a\n"
+    assert [%{stats: %{commits: 1}}] = handoffs(username)
   end
 
   test "failed CLI checks leave the last submitted revision unchanged", context do

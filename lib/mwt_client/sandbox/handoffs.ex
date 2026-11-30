@@ -136,7 +136,8 @@ defmodule MWTClient.Sandbox.Handoffs do
 
       handoff = %{
         handoff
-        | base_commit: comparison_base(base),
+        | checks: Handoff.checks(Map.get(ask, :checks), project.checks),
+          base_commit: comparison_base(base),
           summary_group: summary_group,
           summary_task: summary_task,
           summary: summary
@@ -271,6 +272,7 @@ defmodule MWTClient.Sandbox.Handoffs do
   # event.
   @revised [
     :title,
+    :checks,
     :body,
     :agent,
     :thread,
@@ -861,6 +863,7 @@ defmodule MWTClient.Sandbox.Handoffs do
             | head: moved.head,
               base_commit: tip,
               revision: record.revision + 1,
+              checks: :not_run,
               stats: Handoff.stats(after_facts),
               updated_at: now(),
               timeline:
@@ -869,7 +872,7 @@ defmodule MWTClient.Sandbox.Handoffs do
                     event(
                       :caught_up,
                       "You caught it up with #{branch}: MWT replayed #{commits} onto it " <>
-                        "(revision #{record.revision + 1}). Its checks ran before that.",
+                        "(revision #{record.revision + 1}). No checks ran on it.",
                       %{onto: tip, commits: moved.commits}
                     )
                   ]

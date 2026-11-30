@@ -1156,8 +1156,8 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
             </p>
             <p :if={plan.as == :as_is} id="handoff-as-is" class="text-muted">
               {if plan.commits == 1,
-                do: "Its commit, as it is: the one its checks ran on,",
-                else: "Its #{plan.commits} commits, as they are: the ones its checks ran on,"} on top of <span class="font-mono">{plan.from}</span>{if plan.worktree,
+                do: "Its commit, as it is: the one it handed off,",
+                else: "Its #{plan.commits} commits, as they are: the ones it handed off,"} on top of <span class="font-mono">{plan.from}</span>{if plan.worktree,
                 do: ", checked out at " <> home(plan.worktree)}, which hasn't moved since (a fast-forward).
               <%= if plan.new_branch? do %>
                 Your existing branches and working files stay as they are.
@@ -1173,9 +1173,10 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
                 The VM's branch keeps its own commits, which your branch then won't have.
               <% end %>
             </p>
+            <p id="handoff-checks" class="text-muted">{checks_words(@handoff.checks)}</p>
             <div :if={plan.behind > 0} id="handoff-untested" class="mt-1">
               <p class="text-warn-strong">
-                {plan.from} moved since its checks ran: it has {count(plan.behind, "commit")} this task wasn't built or tested with. Its changes apply cleanly on top, as one commit.
+                {plan.from} moved since it was handed off: it has {count(plan.behind, "commit")} this task wasn't built or tested with. Its changes apply cleanly on top, as one commit.
               </p>
               <.catch_up_buttons
                 :if={own_branch?(@handoff, plan)}
@@ -1189,6 +1190,22 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
     </div>
     """
   end
+
+  # What its mwt handoff said of the checks at this revision: the VM's word,
+  # since they ran there.
+  defp checks_words({:passed, command}),
+    do: "Its checks passed in the VM on this revision, as its mwt handoff reported: #{command}"
+
+  defp checks_words(:skipped),
+    do: "No checks ran: it was handed off with --no-checks."
+
+  defp checks_words(:none), do: "No checks ran: the project has none set."
+
+  defp checks_words(:not_run),
+    do: "No checks ran on this revision: MWT replayed its commits itself, catching it up."
+
+  defp checks_words(nil),
+    do: "Whether checks ran isn't known: this revision was handed off before MWT recorded it."
 
   attr :handoff, :map, required: true
   attr :plan, :map, required: true
@@ -1208,7 +1225,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
         phx-click="catch_up_handoff"
         phx-value-id={@handoff.id}
         phx-disable-with="Catching up…"
-        title={"MWT replays its commits onto #{@plan.from} in its own store, never in your repository: a new revision that lands as it is. Its checks ran before that."}
+        title={"MWT replays its commits onto #{@plan.from} in its own store, never in your repository: a new revision that lands as it is. MWT runs no checks on it."}
         class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-deep transition-all hover:brightness-110"
       >
         <.icon name="hero-arrow-path-micro" class="size-3.5" /> Catch up here
@@ -1230,9 +1247,9 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
       </button>
       <.help id="handoff-catch-up-help" label="About catching up">
         <%= if @here do %>
-          Catch up here: MWT replays its commits onto {@plan.from} in its own store, never in your repository, keeping their authors and messages, as a new revision that lands as it is. Its checks ran on them before that. Or ask its thread, in Zed, to catch up and hand off again: its next handoff does the same in the VM and runs the checks.
+          Catch up here: MWT replays its commits onto {@plan.from} in its own store, never in your repository, keeping their authors and messages, as a new revision that lands as it is, with no checks run on it. Or ask its thread, in Zed, to catch up and hand off again: its next handoff does the same in the VM and runs the project's checks, if it has any.
         <% else %>
-          Ask its thread, in Zed, to catch up and hand off again: its mwt handoff rebases onto {@plan.from} and stops at the conflicts; it resolves them keeping what both sides meant, runs the checks and hands off again.
+          Ask its thread, in Zed, to catch up and hand off again: its mwt handoff rebases onto {@plan.from} and stops at the conflicts; it resolves them keeping what both sides meant, runs the project's checks, if it has any, and hands off again.
         <% end %>
       </.help>
     </div>

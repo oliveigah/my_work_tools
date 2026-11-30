@@ -14,31 +14,37 @@ defmodule MWTClient.Sandbox.Memory do
       tool is MWT's own copy of OptMem (`vm_memo/0`): one file, vendored
       at the commit `scripts/optmem.pin` names (`pin/0`), never what this
       machine has.
-    * `copy_out/4` - the VM's `~/.optmem` as it is, copied here: its
-      memory and the memories it set aside (`memory.before-…`), everything
-      but `memo`, which is MWT's, and what isn't a plain file. Only the
-      files that changed since the last copy come, each read under memo's
-      lock in the VM, so none is caught half written. Nothing here is ever
-      lost: a file the VM removed stays, one that grew takes its new
-      bytes, and one the VM changed any other way (a log rewritten, a
-      summary forgotten) is replaced, the version it replaces moved to
-      `optmem.before-STAMP/` beside the copy. Run every minute while the
-      VM runs, and before it stops or is made again
+    * `copy_out/4` - the VM's `~/.optmem` as it is, copied here: OptMem's
+      own files (`LOG.txt`, `config`, `TREE/<size>`) of its memory and of
+      the memories it set aside (`memory.before-…`), plain files, nothing
+      else the VM holds (`copied_path?/1`). Only the files that changed
+      since the last copy come, each read under memo's lock in the VM, so
+      none is caught half written. Nothing here is ever lost: a file the VM
+      removed stays, one that grew takes its new bytes, and one the VM
+      changed any other way (a log rewritten, a summary forgotten) is
+      replaced, the version it replaces moved to `optmem.before-STAMP/`
+      beside the copy. So the copy is held, whole, to what an import takes
+      (`check_limits/1`). Run every minute while the VM runs, and before it
+      stops or is made again, while OptMem is on
       (`MWTClient.Sandbox.Server.MemoryCopy`).
     * `restore/2` - at boot, a VM whose memory is empty or missing (a new
-      memory disk, a new machine after an import) takes the copy.
+      memory disk, a new machine after an import) takes the copy, while
+      OptMem is on (`at_boot/4`).
     * `seed/2` - when you ask at creation, a copy of your memory
       (`LOG.txt`, `TREE/`, `config`) replaces the VM's, which is moved
       aside there, never deleted.
+    * `start_empty/2` - when you ask at creation, the VM's memory starts
+      empty: it is moved aside there, and the copy here, so neither comes
+      back at boot.
     * `read_copy/1`, `take_in/3` - the copy as an export holds it, and an
       import's into it (`MWTClient.Sandbox.MemoryTransfer`).
     * `move_in/2` - a VM made before 2026-11-16 kept its memory in a folder
       of this machine; the first start of one with the disk copies it in.
 
   The copy is plain files, readable by your tools, read-only (0444), so
-  nothing here writes into it by mistake: `MEMORY_DIR=~/mwt-vm/optmem/memory
-  memo recall …` reads it as it is. MWT never runs anything from the VM's
-  memory.
+  nothing here writes into it by mistake, in folders only you can open
+  (0700): `MEMORY_DIR=~/mwt-vm/optmem/memory memo recall …` reads it as it
+  is. MWT never runs anything from the VM's memory.
   """
 
   alias MWTClient.Files
@@ -61,6 +67,11 @@ defmodule MWTClient.Sandbox.Memory do
   # How many copies set aside MWT makes before it stops and asks you: a VM
   # that rewrote its memory over and over would fill this machine.
   @max_set_aside 10
+  # OptMem's layout, the only files the copy takes: its memory, or one set
+  # aside (`memory.before-20261129T230223`, `memory.before-dedup-…`), and in
+  # it a summary level per size.
+  @folder ~r/\Amemory(\.before-[A-Za-z0-9][A-Za-z0-9_-]{0,99})?\z/
+  @tree ~r/\A[1-9][0-9]{0,18}\z/
 
   # Run in the VM by python3: every plain file of its ~/.optmem, at most
   # three folders deep, as size, modification time and path, each ended by
@@ -114,7 +125,8 @@ defmodule MWTClient.Sandbox.Memory do
   # Run in the VM by python3: under memo's own lock, the memory staged in
   # `incoming` takes the place of the VM's, part by part, in the same
   # folder, so the lock file stays where memo looks for it. `aside`: the
-  # VM's is moved to memory.before-STAMP (a copy of yours going in); else
+  # VM's is moved to memory.before-STAMP (a copy of yours going in, or
+  # nothing, when it starts empty); else
   # it must hold no memory (the copy going back), and its empty parts go.
   # Folders the VM set aside come with a copy going back, unless it has
   # them.
@@ -235,24 +247,46 @@ defmodule MWTClient.Sandbox.Memory do
 
   @doc """
   Whether `path`, relative to the VM's `~/.optmem`, is one the copy takes:
-  at most three parts, each a plain name memo's own would have, starting
-  with a letter or digit.
+  a file of OptMem's own, `LOG.txt`, `config` or `TREE/<size>`, in its
+  memory or in one it set aside (`memory.before-…`). Nothing else the VM
+  holds is written on this machine.
 
       iex> MWTClient.Sandbox.Memory.copied_path?("memory.before-20261129T222112/TREE/16")
       true
+      iex> MWTClient.Sandbox.Memory.copied_path?("memory.before-dedup-20261129T222112/LOG.txt")
+      true
       iex> MWTClient.Sandbox.Memory.copied_path?("memory/../../.bashrc")
+      false
+      iex> MWTClient.Sandbox.Memory.copied_path?("docs/run.desktop")
       false
   """
   @spec copied_path?(String.t()) :: boolean()
   def copied_path?(path) when is_binary(path) do
-    parts = String.split(path, "/")
-
-    length(parts) in 1..3 and
-      Enum.all?(parts, &Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\z/, &1)) and
-      parts != ["memo"]
+    case String.split(path, "/") do
+      [folder, name] when name in ["LOG.txt", "config"] -> memory_folder?(folder)
+      [folder, "TREE", size] -> memory_folder?(folder) and Regex.match?(@tree, size)
+      _other -> false
+    end
   end
 
   def copied_path?(_other), do: false
+
+  defp memory_folder?(name), do: Regex.match?(@folder, name)
+
+  @doc """
+  `:ok` when a copy whose files have these sizes, by path, is one an import
+  takes: at most 20,000 files and 2 GiB, what the VM's memory disk holds.
+  Else what it holds past that. MWT's copy never grows past it, so an
+  export always imports.
+  """
+  @spec check_limits(%{String.t() => non_neg_integer()}) :: :ok | {:error, String.t()}
+  def check_limits(sizes), do: check_limits(map_size(sizes), sizes |> Map.values() |> Enum.sum())
+
+  defp check_limits(files, _bytes) when files > @max_files,
+    do: {:error, "more than #{@max_files} files"}
+
+  defp check_limits(_files, bytes) when bytes > @max_bytes, do: {:error, "more than 2 GiB"}
+  defp check_limits(_files, _bytes), do: :ok
 
   @doc "How many memories a log of `bytes` holds."
   @spec memories(non_neg_integer()) :: non_neg_integer()
@@ -268,14 +302,15 @@ defmodule MWTClient.Sandbox.Memory do
   what went wrong, if anything, and the value found, if one was:
   `{:value, grant, path}`, for the firewall.
 
+  The copy keeps what the VM removed, so it is held to what an import
+  takes, whole (`check_limits/1`): a copy that would pass it brings
+  nothing, and says why.
+
   Copies for the same workspace run one at a time.
   """
   @spec copy_out(map(), Path.t(), known() | nil, Secrets.t() | nil) ::
           {known(), nil | {:value, String.t(), String.t()}}
   def copy_out(guest, root, known, secrets \\ nil) do
-    brought = (known && known.brought) || %{}
-    previous = known && known.status
-
     with_copy(root, fn ->
       case list(guest) do
         {:ok, listed, skipped} ->
@@ -290,26 +325,7 @@ defmodule MWTClient.Sandbox.Memory do
               {failed(known, "The VM's memory holds more than 2 GiB"), nil}
 
             true ->
-              wanted =
-                listed |> Enum.reject(fn {path, at} -> brought[path] == at end) |> Enum.sort()
-
-              {landed, problem, finding, aside} = bring(guest, root, wanted, secrets)
-              now = DateTime.utc_now() |> DateTime.truncate(:second)
-
-              status = %{
-                files: files,
-                memories: with({size, _at} <- listed[@log], do: memories(size)),
-                copied_at: now,
-                changed_at: if(landed.changed?, do: now, else: previous && previous.changed_at),
-                error: problem,
-                set_aside: aside || (previous && previous.set_aside),
-                skipped: skipped
-              }
-
-              {%{
-                 brought: Map.merge(Map.take(brought, Map.keys(listed)), landed.brought),
-                 status: status
-               }, finding}
+              copy_listed(guest, root, known, {listed, skipped}, secrets)
           end
 
         {:error, message} ->
@@ -317,6 +333,45 @@ defmodule MWTClient.Sandbox.Memory do
       end
     end)
   end
+
+  # The files listed that changed, into the copy, unless with them it would
+  # pass what an import takes: then nothing more comes.
+  defp copy_listed(guest, root, known, {listed, skipped}, secrets) do
+    brought = (known && known.brought) || %{}
+    previous = known && known.status
+    wanted = listed |> Enum.reject(fn {path, at} -> brought[path] == at end) |> Enum.sort()
+    held = held(Workspace.memory(root))
+
+    projected =
+      Enum.reduce(wanted, held, fn {path, {size, _at}}, sizes -> Map.put(sizes, path, size) end)
+
+    with :ok <- check_limits(projected) do
+      {landed, problem, finding, aside} = bring(guest, root, wanted, held, secrets)
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+      status = %{
+        files: map_size(listed),
+        memories: with({size, _at} <- listed[@log], do: memories(size)),
+        copied_at: now,
+        changed_at: if(landed.changed?, do: now, else: previous && previous.changed_at),
+        error: problem,
+        set_aside: aside || (previous && previous.set_aside),
+        skipped: skipped
+      }
+
+      {%{brought: Map.merge(Map.take(brought, Map.keys(listed)), landed.brought), status: status},
+       finding}
+    else
+      {:error, over} -> {failed(known, full(root, over)), nil}
+    end
+  end
+
+  # Why nothing more is copied, when the copy would pass what an import
+  # takes: it only ever gains, so a VM that keeps making new names would
+  # grow it without end, and an export that carries it would be refused.
+  defp full(root, over),
+    do:
+      "Nothing more of the VM's memory was copied: MWT's copy in #{Workspace.memory(root)} would hold #{over}, more than an import takes. Move the memories set aside in it (memory.before-…) that you don't need out of it, and MWT copies it again."
 
   defp failed(known, message) do
     status =
@@ -364,10 +419,20 @@ defmodule MWTClient.Sandbox.Memory do
 
   defp parse_list(_torn, _listed, _skipped), do: {:error, "The VM's memory listed itself torn"}
 
-  # Reads `wanted` from the VM in batches and lands each file in the copy.
-  # Stops at the first batch that fails, or holds a real value.
-  defp bring(guest, root, wanted, secrets) do
-    acc = %{brought: %{}, changed?: false, aside: nil, problem: nil, finding: nil}
+  # Reads `wanted` from the VM in batches and lands each file in the copy,
+  # whose files `held` are, by path, with their sizes. Stops at the first
+  # batch that fails, or holds a real value, and at a file that would take
+  # the copy past what an import takes (one that grew since the list).
+  defp bring(guest, root, wanted, held, secrets) do
+    acc = %{
+      brought: %{},
+      changed?: false,
+      aside: nil,
+      problem: nil,
+      finding: nil,
+      held: held,
+      bytes: held |> Map.values() |> Enum.sum()
+    }
 
     acc =
       wanted
@@ -473,24 +538,26 @@ defmodule MWTClient.Sandbox.Memory do
   defp parse_read(_output, _paths, _contents), do: :error
 
   # One file of a batch into the copy (`land_file/4`). A file the VM no
-  # longer has stays as it is.
+  # longer has stays as it is; after one that failed, none lands.
+  defp land(_root, _batch, _content, %{problem: problem} = acc) when is_binary(problem), do: acc
   defp land(_root, _batch, {_path, nil}, acc), do: acc
 
   defp land(root, {batch, _bytes}, {path, data}, acc) do
     {^path, at} = List.keyfind(batch, path, 0)
+    held = Map.put(acc.held, path, byte_size(data))
+    bytes = acc.bytes - Map.get(acc.held, path, 0) + byte_size(data)
 
-    case land_file(root, path, data, acc.aside) do
-      :same ->
-        %{acc | brought: Map.put(acc.brought, path, at)}
+    with :ok <- check_limits(map_size(held), bytes) do
+      landed = %{acc | brought: Map.put(acc.brought, path, at), held: held, bytes: bytes}
 
-      :ok ->
-        %{acc | brought: Map.put(acc.brought, path, at), changed?: true}
-
-      {:aside, aside} ->
-        %{acc | brought: Map.put(acc.brought, path, at), changed?: true, aside: aside}
-
-      {:error, message} ->
-        %{acc | problem: message}
+      case land_file(root, path, data, acc.aside) do
+        :same -> landed
+        :ok -> %{landed | changed?: true}
+        {:aside, aside} -> %{landed | changed?: true, aside: aside}
+        {:error, message} -> %{acc | problem: message}
+      end
+    else
+      {:error, over} -> %{acc | problem: full(root, over)}
     end
   end
 
@@ -511,7 +578,7 @@ defmodule MWTClient.Sandbox.Memory do
             write(target, data)
           else
             with {:ok, aside} <- aside(root, aside),
-                 :ok <- set_aside(target, Path.join(aside, path)),
+                 :ok <- set_aside(target, aside, path),
                  :ok <- write(target, data),
                  do: {:aside, aside}
           end
@@ -525,30 +592,74 @@ defmodule MWTClient.Sandbox.Memory do
     end
   end
 
-  # Every folder from the copy down to `dir`, real folders: made when
-  # missing, a link or a file in the way refused.
+  # Every folder from the copy down to `dir`, real folders, yours alone
+  # (0700): made when missing, one made before that others could open
+  # closed to them, a link or a file in the way refused.
   defp folders(copy, dir) do
     parts = if dir == ".", do: [], else: Path.split(dir)
 
     Enum.reduce_while([copy | Enum.scan(parts, copy, &Path.join(&2, &1))], :ok, fn folder, :ok ->
-      case File.lstat(folder) do
-        {:ok, %File.Stat{type: :directory}} ->
+      made =
+        case File.lstat(folder, [:raw]) do
+          {:ok, %File.Stat{type: :directory, mode: mode}} when Bitwise.band(mode, 0o077) == 0 ->
+            :ok
+
+          {:ok, %File.Stat{type: :directory}} ->
+            File.chmod(folder, 0o700)
+
+          {:error, :enoent} ->
+            with :ok <- File.mkdir(folder), do: File.chmod(folder, 0o700)
+
+          _other ->
+            :link
+        end
+
+      case made do
+        :ok ->
           {:cont, :ok}
 
-        {:error, :enoent} ->
-          case File.mkdir(folder) do
-            :ok ->
-              {:cont, :ok}
-
-            {:error, reason} ->
-              {:halt, {:error, "#{folder} couldn't be made: #{:file.format_error(reason)}"}}
-          end
-
-        _other ->
+        :link ->
           {:halt,
            {:error, "#{folder} isn't a folder MWT made, so the VM's memory isn't copied there"}}
+
+        {:error, reason} ->
+          {:halt, {:error, "#{folder} couldn't be made: #{:file.format_error(reason)}"}}
       end
     end)
+  end
+
+  # The files of the copy at `copy` an export carries, by path, with their
+  # sizes: OptMem's layout (`copied_path?/1`), plain files in real folders.
+  # A few folders listed, a look at each file, none read.
+  defp held(copy) do
+    for folder <- names(copy),
+        memory_folder?(folder),
+        match?({:ok, %File.Stat{type: :directory}}, File.lstat(Path.join(copy, folder), [:raw])),
+        path <- layout(copy, folder),
+        {:ok, %File.Stat{type: :regular, size: size}} <- [
+          File.lstat(Path.join(copy, path), [:raw])
+        ],
+        into: %{},
+        do: {path, size}
+  end
+
+  defp layout(copy, folder) do
+    trees =
+      for size <- names(Path.join([copy, folder, "TREE"])),
+          Regex.match?(@tree, size),
+          do: "#{folder}/TREE/#{size}"
+
+    ["#{folder}/LOG.txt", "#{folder}/config" | trees]
+  end
+
+  # The names in the folder `dir`, none when it isn't a real folder.
+  defp names(dir) do
+    with {:ok, %File.Stat{type: :directory}} <- File.lstat(dir, [:raw]),
+         {:ok, names} <- :file.list_dir_all(dir) do
+      for name <- names, is_list(name), do: List.to_string(name)
+    else
+      _none -> []
+    end
   end
 
   defp existing(path) do
@@ -598,12 +709,16 @@ defmodule MWTClient.Sandbox.Memory do
     end
   end
 
-  defp set_aside(from, to) do
-    with :ok <- Files.mkdir_p(Path.dirname(to)),
-         :ok <- File.rename(from, to) do
-      :ok
-    else
-      {:error, reason} -> {:error, "#{from} couldn't be set aside: #{:file.format_error(reason)}"}
+  # The file at `from` into the folder `aside`, at `path` there.
+  defp set_aside(from, aside, path) do
+    with :ok <- folders(aside, Path.dirname(path)) do
+      case File.rename(from, Path.join(aside, path)) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          {:error, "#{from} couldn't be set aside: #{:file.format_error(reason)}"}
+      end
     end
   end
 
@@ -694,6 +809,58 @@ defmodule MWTClient.Sandbox.Memory do
     end
   end
 
+  @doc """
+  Starts the VM's memory empty, behind `guest`, losing nothing: MWT's copy
+  in the workspace at `root` (nil: none) is set aside whole, beside it
+  (`optmem.before-STAMP/`), then what the VM remembers, there, under memo's
+  lock (`memory.before-STAMP/`). Neither comes back at boot: the boot
+  script gives the VM an empty memory. `{:ok, aside}`, where the copy went,
+  nil when there was none.
+  """
+  @spec start_empty(map(), Path.t() | nil) :: {:ok, Path.t() | nil} | {:error, String.t()}
+  def start_empty(guest, root) do
+    incoming = Path.join(@vm, "memory.incoming")
+
+    # The copy first: a VM whose memory is empty takes it at its next boot.
+    copy_aside =
+      if root, do: with_copy(root, fn -> set_copy_aside(root, Workspace.memory(root)) end)
+
+    with {:ok, aside} <- copy_aside || {:ok, nil},
+         {:ok, _} <- guest.exec.(["rm", "-rf", "--", guest.place.(incoming)]),
+         :ok <- swap(guest, incoming, "aside") do
+      {:ok, aside}
+    else
+      {:error, message} -> {:error, "Starting the VM's memory empty failed: #{message}"}
+    end
+  end
+
+  @doc """
+  The VM's memory at boot, behind `guest`, as you chose (`how`), MWT's copy
+  in the workspace at `root` (nil while there is none):
+
+    * `:mine` - a copy of yours takes its place (`seed/2`);
+    * `:empty` - it starts empty, it and the copy set aside
+      (`start_empty/2`), and nothing comes back;
+    * `:keep` - it keeps its own, and takes the copy when it has none
+      (`restore/2`), unless OptMem is off (`optmem?`): then MWT puts
+      nothing of the copy in the VM.
+  """
+  @spec at_boot(map(), Path.t() | nil, :keep | :mine | :empty, boolean()) :: %{
+          seed: nil | {:ok, non_neg_integer()} | {:error, String.t()},
+          emptied: nil | {:ok, Path.t() | nil} | {:error, String.t()},
+          restored: :none | {:ok, non_neg_integer()} | {:error, String.t()}
+        }
+  def at_boot(guest, root, how, optmem?)
+
+  def at_boot(guest, _root, :mine, _optmem?),
+    do: %{seed: seed(guest), emptied: nil, restored: :none}
+
+  def at_boot(guest, root, :empty, _optmem?),
+    do: %{seed: nil, emptied: start_empty(guest, root), restored: :none}
+
+  def at_boot(guest, root, :keep, optmem?),
+    do: %{seed: nil, emptied: nil, restored: if(optmem?, do: restore(guest, root), else: :none)}
+
   # Your memory as it is under memo's lock: memo holds .lock while it reads
   # or writes, so a copy under it never catches a note half written.
   defp snapshot(source) do
@@ -739,33 +906,31 @@ defmodule MWTClient.Sandbox.Memory do
 
   @doc """
   The copy in the workspace at `root`, as an export holds it: each file it
-  takes, by path. Nothing when there is none.
+  takes, by path. Nothing when there is none; an error, read nothing, when
+  it holds more than an import takes (one made before MWT held it to that).
   """
   @spec read_copy(Path.t() | nil) :: {:ok, %{String.t() => binary()}} | {:error, String.t()}
   def read_copy(nil), do: {:ok, %{}}
 
   def read_copy(root) do
-    copy = Workspace.memory(root)
+    with_copy(root, fn ->
+      copy = Workspace.memory(root)
+      held = held(copy)
 
-    copy
-    |> Path.join("**")
-    |> Path.wildcard(match_dot: false)
-    |> Enum.reduce_while({:ok, %{}}, fn full, {:ok, files} ->
-      path = Path.relative_to(full, copy)
+      case check_limits(held) do
+        :ok ->
+          Enum.reduce_while(held, {:ok, %{}}, fn {path, _size}, {:ok, files} ->
+            full = Path.join(copy, path)
 
-      case File.lstat(full) do
-        {:ok, %File.Stat{type: :regular}} ->
-          if copied_path?(path) do
             case Files.read(full) do
               {:ok, data} -> {:cont, {:ok, Map.put(files, path, data)}}
               {:error, reason} -> {:halt, {:error, "#{full}: #{:file.format_error(reason)}"}}
             end
-          else
-            {:cont, {:ok, files}}
-          end
+          end)
 
-        _folder_or_other ->
-          {:cont, {:ok, files}}
+        {:error, over} ->
+          {:error,
+           "MWT's copy of the VM's memory in #{copy} holds #{over}, more than an import takes. Move the memories set aside in it (memory.before-…) that you don't need out of it, and export again."}
       end
     end)
   end
@@ -777,8 +942,9 @@ defmodule MWTClient.Sandbox.Memory do
   memory here, the import becomes the copy; with one whose log the
   import's extends, the import's files land as a copy out's would; with
   one that holds the import's log already, only the files it lacks come.
-  An import whose log went another way is kept whole beside the copy, in
-  `optmem.imported-STAMP/`. `:replace` sets the copy aside whole, in
+  An import whose log went another way, or that would take the copy past
+  what an import takes (`check_limits/1`), is kept whole beside the copy,
+  in `optmem.imported-STAMP/`. `:replace` sets the copy aside whole, in
   `optmem.before-STAMP/`, and the import takes its place.
 
   The VM's own memory isn't touched: a VM whose memory is empty takes the
@@ -794,7 +960,7 @@ defmodule MWTClient.Sandbox.Memory do
 
       case {mode, existing(Path.join(copy, @log)), files[@log]} do
         {:replace, _, _} ->
-          with :ok <- set_copy_aside(root, copy), do: put_files(copy, files)
+          with {:ok, _aside} <- set_copy_aside(root, copy), do: put_files(copy, files)
 
         {:merge, {:error, message}, _} ->
           {:error, message}
@@ -802,14 +968,16 @@ defmodule MWTClient.Sandbox.Memory do
         {:merge, here, theirs} ->
           here = with({:ok, data} <- here, do: data, else: (_ -> ""))
           theirs = theirs || ""
+          held = held(copy)
+          sizes = Map.new(files, fn {path, data} -> {path, byte_size(data)} end)
 
           cond do
-            prefix?(theirs, here) ->
+            prefix?(theirs, here) and check_limits(Map.merge(sizes, held)) == :ok ->
               files
               |> Map.reject(fn {path, _data} -> File.exists?(Path.join(copy, path)) end)
               |> then(&put_files(copy, &1))
 
-            prefix?(here, theirs) ->
+            prefix?(here, theirs) and check_limits(Map.merge(held, sizes)) == :ok ->
               files
               |> Enum.sort()
               |> Enum.reduce_while({:ok, nil}, fn {path, data}, {:ok, aside} ->
@@ -834,10 +1002,16 @@ defmodule MWTClient.Sandbox.Memory do
   defp prefix?(short, long),
     do: byte_size(short) <= byte_size(long) and binary_part(long, 0, byte_size(short)) == short
 
+  # The copy, whole, beside it in `optmem.before-STAMP/`: where it went, nil
+  # when there was none.
   defp set_copy_aside(root, copy) do
-    if File.exists?(copy),
-      do: set_aside(copy, unique(Path.join(root, "optmem.before-" <> stamp()))),
-      else: :ok
+    aside = unique(Path.join(root, "optmem.before-" <> stamp()))
+
+    case File.rename(copy, aside) do
+      :ok -> {:ok, aside}
+      {:error, :enoent} -> {:ok, nil}
+      {:error, reason} -> {:error, "#{copy} couldn't be set aside: #{:file.format_error(reason)}"}
+    end
   end
 
   defp put_files(copy, files) do

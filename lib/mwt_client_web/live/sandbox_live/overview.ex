@@ -652,6 +652,8 @@ defmodule MWTClientWeb.SandboxLive.Overview do
           <%= cond do %>
             <% @optmem.running? -> %>
               <span class="truncate text-accent">Copying…</span>
+            <% @optmem[:off?] -> %>
+              <span class="truncate text-faint">Not copied while Agent memory is off</span>
             <% @status && @status.memories -> %>
               <span class="truncate text-muted">
                 {memories_words(@status.memories)} · copied {ago(@status.copied_at, @now)}

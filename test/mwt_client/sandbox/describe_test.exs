@@ -30,7 +30,45 @@ defmodule MWTClient.Sandbox.DescribeTest do
     assert described.title == "Push fix to oliveigah/klife"
     assert {"Ref", "refs/heads/fix  new at 8bd04e2"} in described.facts
     assert {"Client", "git/2.39.5"} in described.facts
-    assert described.pattern == "POST github.com/oliveigah/klife.git/git-receive-pack"
+
+    assert described.pattern ==
+             "POST github.com/oliveigah/klife.git/git-receive-pack · refs/heads/fix made"
+  end
+
+  # Gap closed: the pattern named no ref, so allowing uses like a push of
+  # one branch let through later pushes deleting or moving any other.
+  test "uses like a push are pushes of the same refs, made, moved or deleted the same way" do
+    zero = String.duplicate("0", 40)
+    a = String.duplicate("a", 40)
+    b = String.duplicate("b", 40)
+
+    pattern = fn lines ->
+      body = Enum.map_join(lines, &pkt/1) <> "0000PACK"
+
+      Describe.request(
+        request(%{
+          method: "POST",
+          path: "/o/r.git/git-receive-pack",
+          headers: [{"content-length", "#{byte_size(body)}"}],
+          body: body
+        })
+      ).pattern
+    end
+
+    feature = pattern.(["#{a} #{b} refs/heads/feature-x\0report-status\n"])
+    assert feature == "POST github.com/o/r.git/git-receive-pack · refs/heads/feature-x moved"
+
+    for other <- [
+          ["#{a} #{zero} refs/heads/main\0report-status\n"],
+          ["#{a} #{b} refs/heads/main\0report-status\n"],
+          ["#{a} #{zero} refs/heads/feature-x\0report-status\n"],
+          ["#{a} #{b} refs/heads/feature-x\0report-status\n", "#{zero} #{b} refs/tags/v1\n"]
+        ] do
+      refute pattern.(other) == feature, inspect(other)
+    end
+
+    # The same push again is like it.
+    assert pattern.(["#{b} #{a} refs/heads/feature-x\0report-status\n"]) == feature
   end
 
   describe "a push's refs are read from the body as the host reads it" do

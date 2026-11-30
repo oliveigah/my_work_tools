@@ -73,7 +73,10 @@ for more in your thread.
   both sides meant, `git add` it, and run `mwt handoff` again, until it
   hands off. Don't wait for `/handoff` this time.
 - **It came too soon** (the user says so, and closes it): undo its commits
-  but keep the work, uncommitted for them to see again:
+  but keep the work, uncommitted for them to see again. Closing it may
+  have deleted your branch (`git branch --show-current` prints nothing):
+  first `mwt worktree resume BRANCH`, which makes it again at the
+  handoff's commit, with its base. Then
   `git reset $(git merge-base HEAD BASE_REF)`, using the task's recorded
   base ref (`git config branch.TASK.mwt-base`). Then wait until they ask.
 - **Landed or closed:** the slot is free again. A new ask takes it first,

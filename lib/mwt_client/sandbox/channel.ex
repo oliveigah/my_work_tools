@@ -516,7 +516,7 @@ defmodule MWTClient.Sandbox.Channel do
         first,
         "#{count(handoff.stats[:commits] || 0, "commit")}, #{count(handoff.stats[:files] || 0, "file")} changed, at #{String.slice(handoff.head, 0, 12)}. It is caught up with #{Handoff.base_label(handoff)} as the user has it now.",
         "The user reviews this exact revision: work you do from here doesn't change it. They land it on its base or another branch they choose: as it is (a fast-forward, these same commits) when that branch hasn't moved, or as one commit.",
-        "If they say it came too soon, undo its commits but keep the work, uncommitted for them to see: git reset $(git merge-base HEAD #{Handoff.base_in_vm(handoff)})",
+        "If they say it came too soon, undo its commits but keep the work, uncommitted for them to see. Closing it may delete #{handoff.source.branch}: if your slot is on no branch then, mwt worktree resume #{handoff.source.branch} first. Then git reset $(git merge-base HEAD #{Handoff.base_in_vm(handoff)})",
         "More work stays uncommitted until they ask for the handoff again: mwt handoff then folds it into the handoff's commit, as a new revision.",
         "See what they decide with: mwt handoffs"
       ],
@@ -631,7 +631,7 @@ defmodule MWTClient.Sandbox.Channel do
   @review_words [
     "Leave your work uncommitted, so the user sees every change in Zed: never commit unless they say so. When it is done and tested, tell them it is ready for review and where, and wait.",
     "Hand off only when they ask (/handoff is that ask): write a title and notes, git add the new files that belong to the work, then mwt handoff --title \"…\" --body FILE. It fetches host-origin, commits the changes to files git has with the title (folding them into the handoff's commit for a new revision), catches up with the task's base by rebasing onto host-origin/BASE, runs the project's checks, if any, and sends that exact commit; when it stops, do what it says and run it again.",
-    "If they say a handoff came too soon, undo its commits but keep the work, uncommitted for them to see: git reset $(git merge-base HEAD host-origin/BASE)",
+    "If they say a handoff came too soon, undo its commits but keep the work, uncommitted for them to see. Closing it may delete the task's branch: if your slot is on no branch then, mwt worktree resume TASK first. Then git reset $(git merge-base HEAD BASE), BASE being the task's recorded base (git config branch.TASK.mwt-base).",
     "host-origin is the user's repository on their machine, through MWT: git fetch host-origin brings their branches as host-origin/BRANCH. remote-origin is that repository's own remote, origin (GitHub, say), as their machine fetches it: remote-origin/BRANCH. There is no origin. A push to either is refused: work goes back by mwt handoff."
   ]
 
@@ -1201,7 +1201,8 @@ defmodule MWTClient.Sandbox.Channel do
            agent: ask["agent"],
            thread: ask["thread"],
            thread_id: ask["thread_id"],
-           onto: ask["onto"]
+           onto: ask["onto"],
+           checks: ask["checks"]
          }) do
       {:ok, handoff, how} -> {0, handed_words(handoff, how)}
       {:error, reason} -> {1, Handoffs.explain(reason)}

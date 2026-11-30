@@ -388,6 +388,7 @@ defmodule MWTClient.Sandbox.ServerTest do
 
     assert Sandbox.recreate_vm(username, %{home: {:snapshot, "gone"}}) == {:error, :no_snapshot}
     assert Sandbox.recreate_vm(username, %{cache: :burn}) == {:error, :bad_options}
+    assert Sandbox.recreate_vm(username, %{memory: :forget}) == {:error, :bad_options}
     assert Sandbox.snapshot(username).vm.busy == nil
   end
 
@@ -431,7 +432,18 @@ defmodule MWTClient.Sandbox.ServerTest do
     send(pid, :copy_memory)
     refute :memory_copy in Map.values(:sys.get_state(pid).tasks)
 
-    :sys.replace_state(pid, &%{&1 | workspace: {:ok, root}})
+    # With OptMem off, nothing the VM wrote comes here this way.
+    :sys.replace_state(
+      pid,
+      &%{&1 | workspace: {:ok, root}, settings: %{&1.settings | optmem: false}}
+    )
+
+    send(pid, :copy_memory)
+    refute :memory_copy in Map.values(:sys.get_state(pid).tasks)
+    assert Sandbox.snapshot(username).workspace.optmem.off?
+    refute File.exists?(Path.join(root, "optmem"))
+
+    :sys.replace_state(pid, &%{&1 | settings: %{&1.settings | optmem: true}})
     send(pid, :copy_memory)
     assert_receive {:sandbox_changed, :memory_copy}
 
@@ -734,9 +746,23 @@ defmodule MWTClient.Sandbox.ServerTest do
 
   test "denying, allowing similar, and giving up", %{username: username} do
     grant = github(username, :ask)
+    # One ref update, as git sends it: uses like it push the same ref.
+    line =
+      "#{String.duplicate("a", 40)} #{String.duplicate("b", 40)} refs/heads/fix\0report-status\n"
+
+    body =
+      String.pad_leading(Integer.to_string(byte_size(line) + 4, 16), 4, "0") <> line <> "0000PACK"
+
+    framed = [{"content-length", "#{byte_size(body)}"}]
 
     push =
-      request(grant, %{host: "github.com", method: "POST", path: "/o/r.git/git-receive-pack"})
+      request(grant, %{
+        host: "github.com",
+        method: "POST",
+        path: "/o/r.git/git-receive-pack",
+        body: body,
+        headers: request(grant).headers ++ framed
+      })
 
     denied = authorize_async(username, push)
     :ok = Sandbox.decide(username, wait_for_approval(username).id, :deny)
@@ -748,8 +774,7 @@ defmodule MWTClient.Sandbox.ServerTest do
     assert {:forward, _, _} = Task.await(similar)
     assert {:forward, _, _} = authorize(username, push)
 
-    other =
-      request(grant, %{host: "github.com", method: "POST", path: "/o/other.git/git-receive-pack"})
+    other = %{push | path: "/o/other.git/git-receive-pack"}
 
     late = authorize_async(username, other)
     approval = wait_for_approval(username)

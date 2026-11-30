@@ -6,7 +6,9 @@ defmodule MWTClient.Sandbox.Server.MemoryCopy do
   A copy is due every minute while the VM runs, once it has started, and
   with the workspace's Sync; the stop and every create make one more
   before the VM goes (`MWTClient.Sandbox.Server.Machine`). None runs while
-  the VM is busy or isolated, nor before there is a workspace to hold it.
+  the VM is busy or isolated, nor before there is a workspace to hold it,
+  nor while OptMem is off (`MWTClient.Sandbox.Settings.optmem?/1`): then
+  nothing the VM wrote comes to this machine this way.
   One runs at a time, in a task, which lifecycle tasks wait for
   (`MWTClient.Sandbox.Server.Copying`).
 
@@ -18,7 +20,7 @@ defmodule MWTClient.Sandbox.Server.MemoryCopy do
   Runs in the server's process; the copy itself runs in a task.
   """
 
-  alias MWTClient.Sandbox.{EventDetails, Memory, Projects, Workspace}
+  alias MWTClient.Sandbox.{EventDetails, Memory, Projects, Settings, Workspace}
   alias MWTClient.Sandbox.Server.{Firewall, ShareSync, State, Values}
 
   @doc "Starts a copy when one may run now; else the state as it is."
@@ -44,6 +46,7 @@ defmodule MWTClient.Sandbox.Server.MemoryCopy do
     root = ShareSync.root(state)
 
     with true <- state.vm.status == :running and state.vm.busy == nil and root != nil,
+         true <- Settings.optmem?(state.settings),
          false <- Firewall.isolated?(state),
          {:ok, guest} <- Projects.guest(state.username, %{status: :running, name: state.vm.name}) do
       %{guest: guest, root: root, known: state.memory_copy, secrets: Values.secrets(state)}

@@ -12,6 +12,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
 
   require Logger
 
+  alias MWTClient.LogFile.Redact
+
   alias MWTClient.Sandbox.{
     Bubble,
     Build,
@@ -27,6 +29,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
     Msb,
     NestedVirt,
     Projects,
+    Settings,
     VM,
     Workspace
   }
@@ -100,7 +103,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
     sizes = disk_sizes(state.settings)
     bubble = bubble_spec(state, record)
     grants = state.grants
-    job = boot_job(state, record, false)
+    job = boot_job(state, record, :keep)
     memory_gib = state.settings.memory_gib
     server = self()
 
@@ -214,7 +217,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
     |> State.task({:vm, :reclaim}, work)
   end
 
-  @create_defaults %{home: :keep, cache: :keep, seed_memory: false}
+  @create_defaults %{home: :keep, cache: :keep, memory: :keep}
 
   @doc """
   Creating (or recreating) the VM: stop it, snapshot Home, apply what you
@@ -249,7 +252,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
         snapshot_tag: tag_of(state.created_ref),
         ref: state.image.tag,
         record: record,
-        boot: boot_job(state, record, options.seed_memory),
+        boot: boot_job(state, record, options.memory),
         memory_copy: memory_copy,
         spec: :erlang.phash2(spec),
         args: args,
@@ -276,7 +279,10 @@ defmodule MWTClient.Sandbox.Server.Machine do
       options.cache not in [:keep, :clear] ->
         {:error, :bad_options}
 
-      options.seed_memory == true and not Memory.host_memory?() ->
+      options.memory not in [:keep, :mine, :empty] ->
+        {:error, :bad_options}
+
+      options.memory == :mine and not Memory.host_memory?() ->
         {:error, :no_memory}
 
       # microsandbox would make the VM and then refuse to boot it.
@@ -408,7 +414,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
     }
   end
 
-  defp boot_job(state, record, seed?) do
+  # `memory`: what the VM's memory takes at this boot (`Memory.at_boot/4`).
+  defp boot_job(state, record, memory) do
     %{
       username: state.username,
       name: state.vm.name,
@@ -416,16 +423,17 @@ defmodule MWTClient.Sandbox.Server.Machine do
       inbox: State.inbox_dir(state),
       dir: state.dir,
       optmem: state.folders.optmem,
+      optmem?: Settings.optmem?(state.settings),
       memory_gib: state.settings.memory_gib,
-      seed?: seed?
+      memory: memory
     }
   end
 
   # After every boot, in the VM: its RAM let grow to what the settings say
   # (it boots with `MemoryControl.minimum/1`); then, before anything there
   # reads them, MWT's files at /mnt/mwt, the memory a VM made before
-  # 2026-11-16 kept here, a copy of yours when you asked for one; then the
-  # boot script, which copies for itself what MWT has for it (the agents'
+  # 2026-11-16 kept here, a copy of yours or none when you asked, else
+  # MWT's copy when the VM has none and OptMem is on; then the boot script, which copies for itself what MWT has for it (the agents'
   # instructions, the memo tool). A VM whose RAM didn't grow, or whose image
   # can't run the script, still runs and gets the rest; the same text is at
   # /mnt/mwt/AGENTS.md. What went wrong is in the result, for the page.
@@ -438,14 +446,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
 
     guest = Guest.vm(job.username, job.name)
     moved = Memory.move_in(guest, job.optmem)
-    seed = if job.seed?, do: Memory.seed(guest)
-
-    # A VM with no memory of its own takes MWT's copy, when there is one.
-    restored =
-      case {job.seed?, Workspace.locate(job.username)} do
-        {false, {:ok, root}} -> Memory.restore(guest, root)
-        _seeded_or_no_workspace -> :none
-      end
+    root = with({:ok, root} <- Workspace.locate(job.username), do: root, else: (_none -> nil))
+    memory = Memory.at_boot(guest, root, job.memory, job.optmem?)
 
     created = if job.record.created_at, do: DateTime.to_iso8601(job.record.created_at), else: ""
     args = [job.record.id, created, job.record.image || "", job.name]
@@ -457,8 +459,9 @@ defmodule MWTClient.Sandbox.Server.Machine do
       resized: resized,
       inbox: inbox,
       moved: moved,
-      seed: seed,
-      restored: restored,
+      seed: memory.seed,
+      emptied: memory.emptied,
+      restored: memory.restored,
       script: script
     }
   end
@@ -486,6 +489,23 @@ defmodule MWTClient.Sandbox.Server.Machine do
       end
 
     state =
+      case Map.get(booted, :emptied) do
+        {:ok, aside} ->
+          # The copy starts over: every file the VM has is compared again.
+          state
+          |> State.change(:memory_copy, &(&1.memory_copy && %{&1.memory_copy | brought: %{}}))
+          |> State.log(%{
+            outcome: :vm,
+            summary:
+              "The VM's memory started empty: what it remembered is set aside in the VM" <>
+                if(aside, do: ", and MWT's copy in #{aside}", else: "")
+          })
+
+        _ ->
+          state
+      end
+
+    state =
       case Map.get(booted, :restored, :none) do
         {:ok, count} ->
           State.log(state, %{
@@ -505,6 +525,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
           "MWT's files couldn't be put in the VM at /mnt/mwt: " <> booted.inbox.status.error,
         match?({:error, _}, booted.moved) && elem(booted.moved, 1),
         match?({:error, _}, booted.seed) && elem(booted.seed, 1),
+        match?({:error, _}, Map.get(booted, :emptied)) && elem(booted.emptied, 1),
         match?({:error, _}, Map.get(booted, :restored)) && elem(booted.restored, 1),
         script_error(booted.script)
       ]
@@ -513,8 +534,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
     # A first copy of its memory as soon as it runs (`MemoryCopy`).
     state = state |> Copying.answer_waiters() |> check_image() |> MemoryCopy.start()
 
-    # Some come from the VM's own boot script: cut short.
-    Enum.each(errors, &Logger.warning("VM boot step failed: #{String.slice(&1, 0, 400)}"))
+    # Some come from the VM's own boot script: on one line, cut short.
+    Enum.each(errors, &Logger.warning("VM boot step failed: #{Redact.scrub(&1)}"))
 
     if errors == [],
       do: state,
@@ -698,7 +719,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
         Logger.info("VM #{vm.name} found running: MWT takes it back")
 
       vm.error != was.error and is_binary(vm.error) ->
-        Logger.warning("VM #{vm.name} check: #{String.slice(vm.error, 0, 300)}")
+        Logger.warning("VM #{vm.name} check: #{Redact.scrub(vm.error)}")
 
       true ->
         :ok
@@ -791,7 +812,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
               {"Image", done.ref},
               {"Home", home_words(done.options.home)},
               {"Cache", if(done.options.cache == :clear, do: "cleared", else: "kept")},
-              {"Memory", if(done.options.seed_memory, do: "copied from yours", else: "kept")}
+              {"Memory", memory_words(done.options.memory)}
             ]),
             vm_details(state)
           ]
@@ -1025,6 +1046,10 @@ defmodule MWTClient.Sandbox.Server.Machine do
     )
   end
 
+  defp memory_words(:mine), do: "copied from yours"
+  defp memory_words(:empty), do: "started empty"
+  defp memory_words(_kept), do: "kept"
+
   defp home_words(:empty), do: "emptied"
   defp home_words({:snapshot, id}), do: "from the copy #{id}"
   defp home_words(_kept), do: "kept"
@@ -1036,7 +1061,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
           options.home == :empty && "Home emptied",
           match?({:snapshot, _}, options.home) && "Home from a snapshot",
           options.cache == :clear && "Cache cleared",
-          options.seed_memory && "memory copied from yours"
+          options.memory == :mine && "memory copied from yours",
+          options.memory == :empty && "memory started empty"
         ],
         &(&1 == false)
       )

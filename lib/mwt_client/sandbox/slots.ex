@@ -97,6 +97,7 @@ defmodule MWTClient.Sandbox.Slots do
           thread: String.t() | nil,
           base: String.t() | nil,
           free?: boolean(),
+          rebasing?: boolean(),
           in_zed?: boolean() | nil
         }
 
@@ -106,6 +107,7 @@ defmodule MWTClient.Sandbox.Slots do
           head: String.t() | nil,
           locked?: boolean(),
           missing?: boolean(),
+          rebasing?: boolean(),
           handoff: Handoff.t() | nil
         }
 
@@ -146,7 +148,9 @@ defmodule MWTClient.Sandbox.Slots do
   @lock "MWT worktree slot: MWT keeps it. Free it with: mwt worktree free"
 
   # The project's worktrees, `git worktree list --porcelain`; then, after a
-  # line `--states`, each worktree's folder and the slots' as `missing PATH`, `dirty PATH` or `clean PATH`; after `--branch`,
+  # line `--states`, each worktree's folder and the slots' as `missing PATH`, `dirty PATH` or `clean PATH`; after
+  # `--rebasing`, each worktree in a rebase that stopped, as `REF PATH`
+  # (the branch it rebases, on no branch until the rebase ends); after `--branch`,
   # the commit of the branch $2 when one is named and it exists; after
   # `--threads`, the thread holding each task branch and the base it
   # started from, as git config has them (`branch.NAME.mwt-thread ID`,
@@ -162,6 +166,13 @@ defmodule MWTClient.Sandbox.Slots do
       elif [ -n "$(git -C "$p" status --porcelain 2>/dev/null | head -n 1)" ]; then echo "dirty $p"
       else echo "clean $p"; fi
     done
+  echo "--rebasing"
+  printf '%s\\n' "$list" | sed -n 's/^worktree //p' | while IFS= read -r p; do
+    d=$(git -C "$p" rev-parse --absolute-git-dir 2>/dev/null) || continue
+    for f in "$d/rebase-merge/head-name" "$d/rebase-apply/head-name"; do
+      if [ -f "$f" ]; then printf '%s %s\\n' "$(cat "$f")" "$p"; break; fi
+    done
+  done
   echo "--branch"
   if [ -n "$b" ]; then git -C "$m" rev-parse -q --verify "refs/heads/$b" || true; fi
   echo "--threads"
@@ -177,25 +188,37 @@ defmodule MWTClient.Sandbox.Slots do
   # when it was deleted. A slot whose folder is gone loses its
   # record first; git's records of other worktrees whose folders are gone
   # are pruned, as git gc would, so their branches can be checked out.
-  # Uncommitted work is checked again here: it is never switched away.
+  # Uncommitted work is checked again here: it is never switched away (a
+  # branch made again where the slot is, its work kept, is no switch).
   # The thread $8 taking it is recorded as the branch's holder, or none.
   @take """
   set -e
   m=$1 p=$2 mode=$3 b=$4 start=$5 lock=$6 restore=$7 thread=$8 restore_base=$9
-  summary_task=${10}
+  summary_task=${10} again= at=$7 kept=
   git -C "$m" worktree prune
   if [ "$mode" = resume ] && [ -n "$restore" ] && ! git -C "$m" rev-parse -q --verify "refs/heads/$b" >/dev/null; then
-    git -C "$m" branch "$b" "$restore"
+    again=yes
+    # The task's commits undone after its handoff closed, the work kept
+    # uncommitted: made again where the slot is, with that work on it.
+    if [ -d "$p" ] && [ -z "$(git -C "$p" symbolic-ref -q HEAD)" ] &&
+      [ -n "$(git -C "$p" status --porcelain | head -n 1)" ] &&
+      git -C "$p" merge-base --is-ancestor HEAD "$restore"; then
+      at=$(git -C "$p" rev-parse HEAD)
+      kept=yes
+    fi
+  fi
+  if [ -d "$p" ] && [ -z "$kept" ] && [ -n "$(git -C "$p" status --porcelain | head -n 1)" ]; then
+    echo "$p has uncommitted work." >&2
+    exit 1
+  fi
+  if [ -n "$again" ]; then
+    git -C "$m" branch "$b" "$at"
     git -C "$m" config "branch.$b.mwt-base" "${restore_base:-$start}"
     if [ -n "$summary_task" ]; then
       git -C "$m" config "branch.$b.mwt-summary-id" "$summary_task"
     fi
   fi
   if [ -d "$p" ]; then
-    if [ -n "$(git -C "$p" status --porcelain | head -n 1)" ]; then
-      echo "$p has uncommitted work." >&2
-      exit 1
-    fi
     if [ "$mode" = new ]; then git -C "$p" switch -q --no-track -c "$b" "$start"
     else git -C "$p" switch -q "$b"; fi
     git -C "$m" worktree lock --reason "$lock" "$p" 2>/dev/null || true
@@ -356,11 +379,17 @@ defmodule MWTClient.Sandbox.Slots do
           into: %{},
           do: {path, state}
 
+    rebasing =
+      for line <- sections.rebasing,
+          ["refs/heads/" <> branch, path] <- [String.split(line, " ", parts: 2)],
+          into: %{},
+          do: {path, branch}
+
     worktrees =
       sections.list
       |> Enum.join("\n")
       |> String.split("\n\n", trim: true)
-      |> Enum.map(&worktree(&1, states))
+      |> Enum.map(&worktree(&1, states, rebasing))
       |> Enum.reject(&is_nil(&1.path))
       |> Enum.map(&Map.put(&1, :handoff, &1.branch && latest.(&1.branch)))
 
@@ -413,8 +442,9 @@ defmodule MWTClient.Sandbox.Slots do
     {_last, lines} =
       output
       |> String.split("\n")
-      |> Enum.reduce({:list, %{list: [], states: [], branch: [], threads: []}}, fn
+      |> Enum.reduce({:list, %{list: [], states: [], rebasing: [], branch: [], threads: []}}, fn
         "--states", {_, acc} -> {:states, acc}
+        "--rebasing", {_, acc} -> {:rebasing, acc}
         "--branch", {_, acc} -> {:branch, acc}
         "--threads", {_, acc} -> {:threads, acc}
         line, {section, acc} -> {section, Map.update!(acc, section, &[line | &1])}
@@ -422,7 +452,23 @@ defmodule MWTClient.Sandbox.Slots do
 
     Map.new(lines, fn {section, lines} -> {section, lines |> Enum.reverse()} end)
     |> Map.update!(:states, &Enum.reject(&1, fn line -> line == "" end))
+    |> Map.update!(:rebasing, &Enum.reject(&1, fn line -> line == "" end))
     |> Map.update!(:threads, &Enum.reject(&1, fn line -> line == "" end))
+  end
+
+  # A worktree in a rebase that stopped is on no branch until it ends, yet
+  # the branch it rebases is still its own: the task, its holder and base
+  # go on being that slot's, and no sweep deletes the branch.
+  defp worktree(block, states, rebasing) do
+    worktree = worktree(block, states)
+
+    case worktree do
+      %{branch: nil, path: path} when is_map_key(rebasing, path) ->
+        %{worktree | branch: Shown.text(rebasing[path]), rebasing?: true}
+
+      worktree ->
+        worktree
+    end
   end
 
   defp worktree(block, states) do
@@ -430,7 +476,7 @@ defmodule MWTClient.Sandbox.Slots do
 
     Enum.reduce(
       fields,
-      %{path: nil, branch: nil, head: nil, locked?: false, missing?: false},
+      %{path: nil, branch: nil, head: nil, locked?: false, missing?: false, rebasing?: false},
       fn
         "worktree " <> path, acc ->
           %{acc | path: Shown.text(path), missing?: Map.get(states, path) == :missing}
@@ -471,7 +517,8 @@ defmodule MWTClient.Sandbox.Slots do
       thread: branch && threads[branch],
       review_thread: branch && review_threads[branch],
       base: branch && bases[branch],
-      task?: branch != nil and (Map.has_key?(bases, branch) or Map.has_key?(threads, branch))
+      task?: branch != nil and (Map.has_key?(bases, branch) or Map.has_key?(threads, branch)),
+      rebasing?: (worktree && worktree.rebasing?) || false
     }
 
     slot |> Map.put(:free?, free?(slot)) |> Map.put(:in_zed?, nil)
@@ -496,6 +543,7 @@ defmodule MWTClient.Sandbox.Slots do
   """
   @spec free?(map()) :: boolean()
   def free?(%{state: state}) when state in [:absent, :missing], do: true
+  def free?(%{rebasing?: true}), do: false
   def free?(%{state: :clean, branch: nil}), do: true
   def free?(%{state: :clean, task?: false}), do: true
 
@@ -668,7 +716,19 @@ defmodule MWTClient.Sandbox.Slots do
         {:error, {:checked_out, task, held.path}}
 
       true ->
-        with {:ok, slot} <- pick(look, opts), do: {:ok, slot, :resumed}
+        case slot_at(look, Keyword.get(opts, :here)) do
+          # Its branch deleted when its handoff closed, its commits undone
+          # since, the work kept: `@take` puts it back on the branch, made
+          # again there, only when the slot is at one of the handoff's
+          # commits, and refuses otherwise.
+          %{state: :dirty, branch: nil} = here when is_nil(look.branch) ->
+            if Keyword.get(opts, :restore),
+              do: {:ok, here, :resumed},
+              else: with({:ok, slot} <- pick(look, opts), do: {:ok, slot, :resumed})
+
+          _other ->
+            with {:ok, slot} <- pick(look, opts), do: {:ok, slot, :resumed}
+        end
     end
   end
 
@@ -765,6 +825,9 @@ defmodule MWTClient.Sandbox.Slots do
       case slot do
         %{state: state} when state in [:absent, :missing] ->
           {:ok, slot}
+
+        %{rebasing?: true} ->
+          {:error, {:slot_busy, slot}}
 
         %{state: :dirty} ->
           {:error, {:slot_busy, slot}}
@@ -984,6 +1047,10 @@ defmodule MWTClient.Sandbox.Slots do
   def words(%{state: :foreign}),
     do: "in the way: its folder is there but isn't a worktree of the project"
 
+  def words(%{rebasing?: true} = slot),
+    do:
+      "#{task(slot)}, in a rebase that stopped (resolve, git add each and run mwt handoff or mwt worktree sync again; git rebase --abort gives up)"
+
   def words(%{state: :dirty, branch: nil}), do: "on no branch, with uncommitted work"
   def words(%{state: :dirty} = slot), do: "#{task(slot)}, with uncommitted work"
 
@@ -1025,6 +1092,12 @@ defmodule MWTClient.Sandbox.Slots do
   def explain({:slot_taken, slot, slots}) do
     own =
       case slot do
+        %{rebasing?: true} ->
+          "If #{slot.branch} is your thread's task, finish or abort its rebase (mwt project says how). If it isn't, another thread holds this slot: tell the user, and go on here only read-only (no edits, no git changes, no builds or tests, no mwt worktree or mwt handoff)."
+
+        %{state: :dirty, branch: nil} ->
+          "If it is your own task's, its commits undone after its handoff closed, mwt worktree resume TASK puts it back on its branch, uncommitted. Otherwise that work is someone's: ask the user whether it is done or dropped. They hand it off, commit or discard it; then free the slot (mwt worktree free) and start the task here again."
+
         %{state: :dirty} ->
           "That work is someone's: ask the user whether it is done or dropped. They hand it off, commit or discard it; then free the slot (mwt worktree free) and start the task here again."
 
@@ -1066,6 +1139,10 @@ defmodule MWTClient.Sandbox.Slots do
 
   def explain({:no_such_slot, name, names}),
     do: "There is no slot #{name}: the project has #{Enum.join(names, ", ")}."
+
+  def explain({:slot_busy, %{rebasing?: true} = slot}),
+    do:
+      "#{slot.name} is in a rebase of #{slot.branch} that stopped. Finish it (resolve, git add each, then mwt handoff or mwt worktree sync again) or give it up (git rebase --abort) in #{slot.path} first."
 
   def explain({:slot_busy, %{state: :dirty} = slot}),
     do:

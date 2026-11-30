@@ -17,8 +17,8 @@ defmodule MWTClient.Sandbox.BootErrorsTest do
 
   # A start whose boot did `changes`, the rest of it fine. Its image was
   # checked already, so no check starts.
-  defp started(context, changes) do
-    state = :sys.get_state(context.pid)
+  defp started(context, changes, known \\ nil) do
+    state = %{:sys.get_state(context.pid) | memory_copy: known}
 
     state = %{
       state
@@ -62,6 +62,25 @@ defmodule MWTClient.Sandbox.BootErrorsTest do
     assert state.vm.error =~ "Growing the VM's RAM to what the settings give it failed"
     assert state.vm.error =~ "virtio-mem refused"
     assert state.vm.error =~ "The VM's boot script failed: mwt-boot: could not add MWT's tools"
+  end
+
+  test "a boot that started the VM's memory empty says where MWT's copy went; the next copy compares every file",
+       context do
+    known = %{brought: %{"memory/LOG.txt" => {320, 1}}, status: nil}
+    aside = "/home/me/mwt-vm/optmem.before-20261130T000000"
+    state = started(context, %{emptied: {:ok, aside}}, known)
+
+    assert state.vm.error == nil
+    assert state.memory_copy.brought == %{}
+
+    assert Enum.any?(
+             state.recent_events,
+             &(&1.summary ==
+                 "The VM's memory started empty: what it remembered is set aside in the VM, and MWT's copy in #{aside}")
+           )
+
+    state = started(context, %{emptied: {:error, "Starting the VM's memory empty failed: no"}})
+    assert state.vm.error == "Starting the VM's memory empty failed: no"
   end
 
   test "a boot script msb cut short says so", context do

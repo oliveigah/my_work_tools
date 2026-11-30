@@ -57,7 +57,7 @@ defmodule MWTClient.Sandbox.ServerSyncTest do
       snapshots: [],
       taken: nil,
       booted: nil,
-      options: %{home: :keep, cache: :keep, seed_memory: false}
+      options: %{home: :keep, cache: :keep, memory: :keep}
     }
 
     result = Machine.finished(state, {:vm, :create}, done)
