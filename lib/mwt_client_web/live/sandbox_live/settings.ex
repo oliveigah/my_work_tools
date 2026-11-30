@@ -220,7 +220,9 @@ defmodule MWTClientWeb.SandboxLive.Settings do
               id={"share-remove-#{index}"}
               phx-click="remove_share"
               phx-value-path={share.path}
+              data-confirm={"Stop sharing #{share.path}? The VM's copy of it goes at once, without waiting for Apply."}
               title="Stop sharing"
+              aria-label={"Stop sharing #{share.path}"}
               class="flex size-7 cursor-pointer items-center justify-center rounded text-faint transition-colors hover:bg-bad-soft/40 hover:text-bad"
             >
               <.icon name="hero-x-mark" class="size-3.5" />
@@ -940,6 +942,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
     ~H"""
     <div
       id="runtime-review"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -1493,14 +1496,20 @@ defmodule MWTClientWeb.SandboxLive.Settings do
             "rounded-full border px-2 py-0.5 text-[10px] font-medium",
             cond do
               @image.building? -> "border-warn/40 bg-warn-soft/40 text-warn-strong"
+              @image[:error] -> "border-bad/40 bg-bad-soft/40 text-bad"
               @image.loaded? -> "border-ok/30 bg-ok-soft/40 text-ok-strong"
               true -> "border-line text-muted"
             end
           ]}
+          title={@image[:error]}
         >
           <%= cond do %>
             <% @image.building? -> %>
               Building…
+            <% @image[:error] && @image.loaded? -> %>
+              Last build failed
+            <% @image[:error] -> %>
+              Build failed
             <% @image.loaded? -> %>
               Built
             <% true -> %>
@@ -1539,6 +1548,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         <.form
           for={@name_form}
           id="image-name-form"
+          phx-change="image_name_changed"
           phx-submit="save_image_name"
           class="flex items-center gap-2"
         >
@@ -1546,6 +1556,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
           <input
             type="text"
             id="image-name"
+            phx-debounce="300"
             name={@name_form[:name].name}
             value={@name_form[:name].value}
             spellcheck="false"
@@ -1609,6 +1620,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
         <.form
           for={@layer_form}
           id="layer-form"
+          phx-change="layer_changed"
           phx-submit="save_layer"
           class="flex min-w-0 flex-col border-line-soft lg:border-r"
         >
@@ -1624,6 +1636,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
               type="button"
               id="layer-reset"
               phx-click="reset_layer"
+              data-confirm="Put MWT's default in the field, in place of what is there? Nothing is saved until you save it."
               class="cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-faint transition-colors hover:bg-hover hover:text-ink"
             >
               Start from MWT's default
@@ -1632,6 +1645,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
           <textarea
             name={@layer_form[:image_layer].name}
             id="image-layer"
+            phx-debounce="400"
             spellcheck="false"
             rows="18"
             class="min-h-80 w-full flex-1 resize-y border-0 bg-deep px-4 py-3 font-mono text-[11px] leading-5 text-ink outline-none focus:ring-2 focus:ring-inset focus:ring-accent/25"
@@ -1783,7 +1797,7 @@ defmodule MWTClientWeb.SandboxLive.Settings do
             <.button
               :if={build.ref != @image.tag and not (build.ref == @created_ref and @vm.exists?)}
               id={"build-delete-" <> String.replace(build.tag, ".", "-")}
-              variant="secondary"
+              variant="danger"
               phx-click="delete_build"
               phx-value-ref={build.ref}
               data-confirm={"Delete #{build.ref} from microsandbox and podman?"}

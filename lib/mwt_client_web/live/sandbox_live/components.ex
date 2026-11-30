@@ -392,7 +392,7 @@ defmodule MWTClientWeb.SandboxLive.Components do
   def resource_chip(assigns) do
     ~H"""
     <.link
-      navigate={MWTClient.Sandbox.Resource.path(@resource)}
+      patch={MWTClient.Sandbox.Resource.path(@resource)}
       id={@id}
       title={"#{MWTClient.Sandbox.Resource.kind_words(@resource)}: #{@name}"}
       class={[
@@ -562,45 +562,69 @@ defmodule MWTClientWeb.SandboxLive.Components do
   def outcome_meaning(:lost),
     do: "Events MWT couldn't write to the activity log, so they aren't in it: how many, and when."
 
-  @doc "The VM's status as a dot and a word."
+  @doc """
+  The VM's status as a dot and a word: what it is doing while it starts,
+  stops or recreates (`busy`), and that it failed when the last thing
+  tried was refused (`error`), as the Overview says, wherever it shows.
+  """
   attr :vm, VM, required: true
   attr :id, :string, default: nil
 
   def vm_status(assigns) do
+    assigns = assign(assigns, :state, vm_state(assigns.vm))
+
     ~H"""
-    <span id={@id} class="inline-flex items-center gap-1.5 text-xs font-medium">
-      <span class="relative flex size-2">
+    <span
+      id={@id}
+      title={if(@state == :failed, do: @vm.error)}
+      class="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium"
+    >
+      <span class="relative flex size-2 shrink-0">
         <span
-          :if={@vm.status in [:starting, :stopping]}
+          :if={@state == :busy}
           class="absolute inline-flex size-full rounded-full bg-warn opacity-70 motion-safe:animate-ping"
         ></span>
         <span class={[
           "relative inline-flex size-2 rounded-full",
-          case @vm.status do
+          case @state do
             :running -> "bg-ok shadow-[0_0_0_3px] shadow-ok/20"
             :stopped -> "bg-faint"
-            _ -> "bg-warn"
+            :failed -> "bg-bad"
+            _busy -> "bg-warn"
           end
         ]}></span>
       </span>
       <span class={[
-        case @vm.status do
+        "truncate",
+        case @state do
           :running -> "text-ok-strong"
           :stopped -> "text-muted"
-          _ -> "text-warn-strong"
+          :failed -> "text-bad"
+          _busy -> "text-warn-strong"
         end
       ]}>
-        {vm_word(@vm.status)}
+        {if(@state == :busy, do: @vm.busy || vm_word(@vm.status), else: vm_word(@vm.status))}{if(
+          @state == :failed and @vm.status != :crashed,
+          do: " · it failed"
+        )}
       </span>
     </span>
     """
   end
+
+  defp vm_state(%{busy: busy}) when is_binary(busy), do: :busy
+  defp vm_state(%{status: status}) when status in [:starting, :stopping], do: :busy
+  defp vm_state(%{status: :running}), do: :running
+  defp vm_state(%{status: :crashed}), do: :failed
+  defp vm_state(%{error: error}) when is_binary(error), do: :failed
+  defp vm_state(_vm), do: :stopped
 
   @doc "The word for a VM status."
   def vm_word(:running), do: "Running"
   def vm_word(:stopped), do: "Stopped"
   def vm_word(:starting), do: "Starting…"
   def vm_word(:stopping), do: "Stopping…"
+  def vm_word(:crashed), do: "Crashed"
 
   @doc """
   A card with a title row, optional actions, and a body. A `help` slot puts
@@ -1194,6 +1218,8 @@ defmodule MWTClientWeb.SandboxLive.Components do
     default: [],
     doc: "option values shown but not offered, so rows of controls line up"
 
+  attr :unavailable_why, :string, default: nil, doc: "why those aren't offered, on hover"
+
   attr :even, :boolean, default: false, doc: "every option the same width"
 
   def segmented(assigns) do
@@ -1208,7 +1234,7 @@ defmodule MWTClientWeb.SandboxLive.Components do
           :if={value in @unavailable}
           id={"#{@id}--#{value}"}
           aria-disabled="true"
-          title={"Not an action this one takes: #{label}"}
+          title={@unavailable_why || "Not an action this one takes: #{label}"}
           class={[
             "cursor-not-allowed rounded px-2 py-1 text-[11px] font-medium text-faint/50 line-through",
             @even && "w-16 text-center"

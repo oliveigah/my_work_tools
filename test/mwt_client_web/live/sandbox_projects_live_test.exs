@@ -337,7 +337,7 @@ defmodule MWTClientWeb.SandboxProjectsLiveTest do
 
     send(view.pid, :projects_tick)
     render_async(view, 5_000)
-    assert has_element?(view, "#slot-state-app-slot-0", "busy")
+    assert has_element?(view, "#slot-state-app-slot-0", "held")
     assert has_element?(view, "#slot-timeline-app-slot-0 option[value=default][selected]", "on")
 
     view |> form("#slot-timeline-app-slot-0-form", mode: "on") |> render_change()
@@ -650,7 +650,7 @@ defmodule MWTClientWeb.SandboxProjectsLiveTest do
     assert text.("#slot-app-slot-0") =~ "the clone"
     assert LazyHTML.query(page, "#slot-remove-app-slot-0[disabled]") |> Enum.count() == 1
     assert LazyHTML.query(page, "#slot-free-app-slot-0") |> Enum.count() == 0
-    assert text.("#slot-state-app-slot-1") =~ "busy"
+    assert text.("#slot-state-app-slot-1") =~ "held"
     assert text.("#slot-app-slot-1") =~ "fix" and text.("#slot-app-slot-1") =~ "no handoff yet"
     # Each task says the branch it started from.
     assert text.("#slot-base-app-slot-1") =~ "from master"

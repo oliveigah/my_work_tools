@@ -159,9 +159,9 @@ defmodule MWTClientWeb.SandboxHandoffsLiveTest do
 
     # The decision, apart: land it, more work, or close it, Land chosen first.
     assert has_element?(view, "#handoff-decision-state", "Waiting for you")
-    assert has_element?(view, "#handoff-choose-land[aria-selected=true]")
-    assert has_element?(view, "#handoff-choose-more[aria-selected=false]")
-    assert has_element?(view, "#handoff-choose-close[aria-selected=false]")
+    assert has_element?(view, "#handoff-choose-land[aria-pressed=true]")
+    assert has_element?(view, "#handoff-choose-more[aria-pressed=false]")
+    assert has_element?(view, "#handoff-choose-close[aria-pressed=false]")
     refute has_element?(view, "#handoff-information #handoff-accept")
 
     # It lands as it is on the branch it was based on, unless you choose:
@@ -344,6 +344,16 @@ defmodule MWTClientWeb.SandboxHandoffsLiveTest do
     assert has_element?(view, "#handoff-accept-button[disabled]")
 
     view |> form("#handoff-accept", accept: %{name: "login"}) |> render_change()
+
+    # Shown the diff, it keeps where and how you chose to land it: the
+    # button doesn't go back to landing on the base.
+    view |> element("#handoff-diff-toggle") |> render_click()
+    assert has_element?(view, "#handoff-how-branch[checked]")
+    assert has_element?(view, "#handoff-new-branch[value=login]")
+    assert has_element?(view, "#handoff-onto option[value=release][selected]")
+    assert has_element?(view, "#handoff-onto-label", "New branch from")
+    assert has_element?(view, "#handoff-accept-button", "Create mwt/login")
+
     view |> form("#handoff-accept") |> render_submit()
 
     assert has_element?(

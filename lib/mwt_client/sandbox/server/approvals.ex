@@ -294,6 +294,9 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   """
   def decide(state, approval, {:turn_on, minutes, uses}) do
     grant = Enum.find(state.grants, &(&1.id == approval.grant_id))
+    # A grant that always asks turns on asking whatever was picked: what is
+    # kept of the decision says so.
+    uses = if grant && MWTClient.Sandbox.Grant.always_asks?(grant), do: :ask, else: uses
 
     state
     |> settle(approval, :allowed, {:turn_on, minutes, uses})

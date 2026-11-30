@@ -56,7 +56,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
 
   # Resources first, as what grants are over; Grants is the one shown
   # first (`tab/1`).
-  @tabs [{"resources", "Resources"}, {"grants", "Grants"}, {"console", "Live Test"}]
+  @tabs [{"resources", "Resources"}, {"grants", "Grants"}, {"console", "Try it as the VM"}]
 
   @doc """
   The tab a `tab` parameter names, Grants when it names none. `on` and
@@ -120,6 +120,10 @@ defmodule MWTClientWeb.SandboxLive.Grants do
 
   attr :filters, :map, default: %{status: "on", starts: "all", resource: "all"}
 
+  attr :kept, :map,
+    default: nil,
+    doc: "the rows kept in place since a grant was switched here (`catalog/5`)"
+
   attr :page, :integer, default: 1, doc: "the page of the list shown, #{@per_page} rows each"
   attr :tab, :string, default: "grants", doc: "the tab shown: `grants`, `resources` or `console`"
   attr :console, :map, default: %{}, doc: "what the console tab shows (`VmConsole.panel/1`)"
@@ -129,7 +133,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   def page(assigns) do
     %{grants: grants, term: term, filters: filters, now: now} = assigns
     found = search(grants, term)
-    rows = catalog(found, filters, now)
+    rows = catalog(found, filters, now, assigns.kept, term)
     {shown, page, pages} = paged(rows, assigns.page, @per_page)
 
     assigns =
@@ -416,7 +420,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
         <span>Proposed by an agent, to review first:</span>
         <.link
           :for={resource <- @resources_to_review}
-          navigate={
+          patch={
             MWTClient.Sandbox.Resource.path(
               if(match?(%MWTClient.Sandbox.Credential{}, resource),
                 do: {:credential, resource.id},
@@ -556,6 +560,26 @@ defmodule MWTClientWeb.SandboxLive.Grants do
     |> sorted(now)
     |> Enum.map(&%{grant: &1})
   end
+
+  @doc """
+  The rows as `catalog/3` has them, but those of `kept`, the ids shown
+  when you first switched a grant here, stay where they were, switched
+  ones included: a row that leaves or moves would put another grant's
+  switch under the pointer. Grants that come to pass the filters follow.
+  `kept` holds only while the search and filters it was taken with do.
+  """
+  def catalog(grants, filters, now, %{ids: ids, term: term, filters: filters}, term) do
+    by_id = Map.new(grants, &{&1.id, &1})
+    stayed = for id <- ids, grant = by_id[id], do: grant
+    came = for %{grant: grant} <- catalog(grants, filters, now), grant.id not in ids, do: grant
+    Enum.map(stayed ++ came, &%{grant: &1})
+  end
+
+  def catalog(grants, filters, now, _kept, _term), do: catalog(grants, filters, now)
+
+  @doc "The ids of the rows shown for `term` and `filters`, in their order."
+  def row_ids(grants, term, filters, now),
+    do: for(%{grant: grant} <- grants |> search(term) |> catalog(filters, now), do: grant.id)
 
   # The grants that pass every filter.
   defp filtered(grants, filters, now) do
@@ -877,7 +901,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
 
     ~H"""
     <div class="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-2">
-      <div class="hidden text-right text-[11px] text-faint lg:block">
+      <div class="text-right text-[11px] text-faint">
         <%= cond do %>
           <% @on? and @grant.expires_at -> %>
             <span
@@ -917,12 +941,13 @@ defmodule MWTClientWeb.SandboxLive.Grants do
         id={"#{@id}-mode-#{@grant.id}"}
         options={
           cond do
-            Grant.always_asks?(@grant) and @short -> [{"ask", "Ask"}]
-            Grant.always_asks?(@grant) -> [{"ask", "Always asks"}]
             @short -> [{"ask", "Ask"}, {"all", "Auto"}]
+            Grant.always_asks?(@grant) -> [{"ask", "Always asks"}]
             true -> [{"ask", "Ask each time"}, {"all", "Auto-approve"}]
           end
         }
+        unavailable={if(@short and Grant.always_asks?(@grant), do: ["all"], else: [])}
+        unavailable_why="It always asks: each use waits for you"
         value={@mode}
         event={if(@on?, do: "set_mode", else: "pick_mode")}
         name="mode"
@@ -1201,6 +1226,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       has_value={@has_value}
       now={@now}
       resource_to_review={if @resource_to_review, do: {@resource, @resource_name}}
+      unsaved={match?(%{dirty: true}, @settings)}
     />
 
     <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
@@ -1366,7 +1392,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
                 options={
                   if(Grant.always_asks?(@grant),
                     do: [{"ask", "Always asks"}],
-                    else: [{"ask", "Ask me"}, {"all", "Auto"}]
+                    else: [{"ask", "Ask"}, {"all", "Auto"}]
                   )
                 }
                 value={@mode}
@@ -1395,7 +1421,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
               <.icon name="hero-exclamation-triangle-micro" class="mt-0.5 size-3.5 shrink-0" />
               <span>
                 {@resource_name} has no value yet: paste it on <.link
-                  navigate={MWTClient.Sandbox.Resource.path(@resource)}
+                  patch={MWTClient.Sandbox.Resource.path(@resource)}
                   class="underline"
                 >its page</.link>.
               </span>
@@ -1522,7 +1548,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
           </p>
           <.link
             :if={@grant.kind in [:token, :network]}
-            navigate={try_path(@grant)}
+            patch={try_path(@grant)}
             id="grant-try"
             class="mt-3 inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline"
           >
@@ -1534,7 +1560,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
           <div class="mb-2 flex items-center gap-2">
             <p class="flex-1 text-[12px] font-semibold text-ink">Last uses</p>
             <.link
-              navigate={~p"/tools/sandbox/activity"}
+              patch={~p"/tools/sandbox/activity"}
               class="text-[11px] text-accent hover:underline"
             >
               Activity log
@@ -1733,6 +1759,10 @@ defmodule MWTClientWeb.SandboxLive.Grants do
     default: nil,
     doc: "the resource it is over, `{resource, name}`, when an agent proposed that too"
 
+  attr :unsaved, :boolean,
+    default: false,
+    doc: "whether its settings have changes not saved: accepting takes what is saved"
+
   # A grant an agent proposed, waiting for you: who, why, what to look at,
   # and accepting it, which is what lets it turn on. Over a resource still
   # to review, that resource is accepted first, on its own page.
@@ -1825,11 +1855,11 @@ defmodule MWTClientWeb.SandboxLive.Grants do
           phx-value-id={@grant.id}
           phx-value-revision={Map.get(@proposal, :revision)}
           phx-value-enable={@minutes}
-          disabled={@needs_value? or @resource_to_review != nil}
+          disabled={@needs_value? or @resource_to_review != nil or @unsaved}
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-violet px-3 py-1.5 text-xs font-semibold text-deep transition-all hover:brightness-110 active:brightness-95 disabled:cursor-default disabled:opacity-40 disabled:hover:brightness-100"
         >
           <.icon name="hero-check-micro" class="size-3.5" />
-          Accept and enable for {minutes_words(@minutes)}
+          Accept and turn on for {minutes_words(@minutes)}
         </button>
         <button
           type="button"
@@ -1838,7 +1868,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
           phx-value-id={@grant.id}
           phx-value-revision={Map.get(@proposal, :revision)}
           phx-value-enable="keep_off"
-          disabled={@resource_to_review != nil}
+          disabled={@resource_to_review != nil or @unsaved}
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-panel px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:bg-accent-soft/30 hover:text-accent disabled:cursor-default disabled:opacity-40"
         >
           Accept, keep off
@@ -1849,12 +1879,19 @@ defmodule MWTClientWeb.SandboxLive.Grants do
           class="text-[11px] text-warn-strong"
         >
           Accept <.link
-            navigate={MWTClient.Sandbox.Resource.path(elem(@resource_to_review, 0))}
+            patch={MWTClient.Sandbox.Resource.path(elem(@resource_to_review, 0))}
             class="font-medium underline"
           >{elem(@resource_to_review, 1)}</.link>, which it is over, first.
         </span>
         <span
-          :if={@needs_value? and is_nil(@resource_to_review)}
+          :if={@unsaved and is_nil(@resource_to_review)}
+          id="grant-review-unsaved"
+          class="text-[11px] text-warn-strong"
+        >
+          Save or cancel your changes to its settings first.
+        </span>
+        <span
+          :if={@needs_value? and is_nil(@resource_to_review) and not @unsaved}
           id="grant-review-needs-value"
           class="text-[11px] text-warn-strong"
         >
@@ -1868,7 +1905,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
           phx-value-id={@grant.id}
           class="inline-flex cursor-pointer items-center rounded-md border border-line bg-panel px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-bad/50 hover:bg-bad-soft/40 hover:text-bad"
         >
-          Remove
+          Decline
         </button>
       </div>
     </section>
@@ -2377,6 +2414,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
     ~H"""
     <div
       id="add-grant-dialog"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -2384,7 +2422,13 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       phx-window-keydown="close_add_grant"
       phx-key="Escape"
     >
-      <div class="absolute inset-0 bg-black/50 backdrop-blur-[1px]" phx-click="close_add_grant"></div>
+      <%!-- Once its form shows, a click beside the dialog doesn't throw
+           away what was typed: ×, Cancel and Escape close it. --%>
+      <div
+        class="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+        phx-click={@adding.step == :pick && "close_add_grant"}
+      >
+      </div>
       <div class="relative flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/30 transition duration-150 ease-out motion-safe:starting:scale-[0.98] starting:opacity-0 dark:shadow-black/60">
         <header class="flex items-center gap-3 border-b border-line-soft px-5 py-3.5">
           <button
@@ -2595,7 +2639,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
             </p>
 
             <footer class="flex items-center justify-end gap-2 pt-1">
-              <.button type="button" phx-click="close_add_grant" variant="ghost">Cancel</.button>
+              <.button type="button" id="add-grant-cancel" phx-click="close_add_grant">Cancel</.button>
               <.button type="submit" id="create-grant" variant="primary">
                 <%= cond do %>
                   <% @editing -> %>

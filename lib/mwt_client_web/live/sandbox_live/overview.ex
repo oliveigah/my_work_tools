@@ -44,6 +44,12 @@ defmodule MWTClientWeb.SandboxLive.Overview do
       assign(assigns, on: on, shared: shared(on, assigns), soon: ending_soon(on, assigns.now))
 
     ~H"""
+    <.page_header id="overview-header" title="Overview">
+      <:help>
+        The VM at a glance: whether it runs and what it costs your machine, what waits for you, what is on, and a terminal in it.
+      </:help>
+    </.page_header>
+
     <section
       id="vm-card"
       class="relative mb-5 overflow-hidden rounded-xl border border-line bg-panel"
@@ -66,7 +72,7 @@ defmodule MWTClientWeb.SandboxLive.Overview do
         </span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-3">
-            <h1 class="text-lg font-semibold tracking-tight text-ink">{@vm.name}</h1>
+            <h2 class="text-lg font-semibold tracking-tight text-ink">{@vm.name}</h2>
             <.vm_status vm={@vm} id="vm-status" />
             <span :if={@vm.status == :running and @vm.started_at} class="text-xs text-muted">
               for <.clock id="vm-uptime" since={@vm.started_at} duration now={@now} />
@@ -117,8 +123,17 @@ defmodule MWTClientWeb.SandboxLive.Overview do
                 {if @image.building?, do: "Image building…", else: "Build the image"}
               </.button>
             <% @vm.status == :running -> %>
-              <.button id="vm-stop" phx-click="stop_vm">
+              <.button
+                id="vm-stop"
+                phx-click="stop_vm"
+                data-confirm="Stop the VM? Every agent and program running in it ends."
+              >
                 <.icon name="hero-stop-micro" class="size-3.5" /> Stop
+              </.button>
+            <% @vm.exists? and @vm.stale? -> %>
+              <%!-- Its settings changed: starting it recreates it, and says so. --%>
+              <.button id="vm-start" variant="primary" phx-click="start_vm">
+                <.icon name="hero-play-micro" class="size-3.5" /> Recreate and start…
               </.button>
             <% @vm.exists? -> %>
               <.button id="vm-start" variant="primary" phx-click="start_vm">
@@ -338,7 +353,7 @@ defmodule MWTClientWeb.SandboxLive.Overview do
               >
                 <.icon name={resource_icon(row.resource)} class="size-4 shrink-0 text-muted" />
                 <.link
-                  navigate={MWTClient.Sandbox.Resource.path(row.resource)}
+                  patch={MWTClient.Sandbox.Resource.path(row.resource)}
                   class="min-w-0 flex-1 truncate text-xs font-medium text-ink hover:text-accent"
                 >
                   {row.name}

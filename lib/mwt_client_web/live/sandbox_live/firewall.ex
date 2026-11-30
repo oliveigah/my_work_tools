@@ -335,6 +335,7 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
     ~H"""
     <div
       id="firewall-release-dialog"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -455,7 +456,8 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
                   <span class="break-all">{entry}</span>
                   <button
                     type="button"
-                    class="text-link hover:underline"
+                    class="cursor-pointer text-accent hover:underline"
+                    data-confirm={"Remove the exception for #{entry}? This rule acts on it again."}
                     phx-click="firewall_remove_exception"
                     phx-value-rule={rule.id}
                     phx-value-entry={entry}
@@ -676,7 +678,7 @@ defmodule MWTClientWeb.SandboxLive.Firewall do
     ~H"""
     <.link
       :if={@firewall && @firewall.isolated}
-      navigate={~p"/tools/sandbox/firewall"}
+      patch={~p"/tools/sandbox/firewall"}
       id="firewall-banner"
       class="mb-5 flex items-center gap-3 rounded-lg border border-bad/50 bg-bad-soft/50 px-4 py-2.5 text-xs text-bad transition-colors hover:bg-bad-soft/70"
     >

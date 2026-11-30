@@ -53,7 +53,7 @@ defmodule MWTClientWeb.SandboxHandoffsListLiveTest do
 
     {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs")
     assert shown(view) == Enum.to_list(45..26//-1)
-    assert has_element?(view, "#handoffs-filter-open", "45 Waiting to land")
+    assert has_element?(view, "#handoffs-filter-open", "45 Open")
     assert has_element?(view, "#handoffs-pages-shown", "1–20 of 45")
     assert has_element?(view, "#handoffs-page-prev[disabled]")
     assert has_element?(view, "#handoffs-page-3")
@@ -114,7 +114,7 @@ defmodule MWTClientWeb.SandboxHandoffsListLiveTest do
 
     view |> form("#handoff-search", %{"term" => "LOGIN"}) |> render_change()
     assert shown(view) == [3, 1]
-    assert has_element?(view, "#handoffs-filter-open", "2 Waiting to land")
+    assert has_element?(view, "#handoffs-filter-open", "2 Open")
     assert has_element?(view, "#handoffs-filter-closed", "1 Landed or closed")
     # The words around it where the row doesn't show them: in the history's
     # note; a match in the title alone needs none.
@@ -135,7 +135,7 @@ defmodule MWTClientWeb.SandboxHandoffsListLiveTest do
     assert has_element?(
              view,
              "#handoffs-empty",
-             "No handoff waiting to land mentions “login async”."
+             "No open handoff mentions “login async”."
            )
 
     view |> element("#handoffs-filter-closed") |> render_click()
@@ -273,5 +273,24 @@ defmodule MWTClientWeb.SandboxHandoffsListLiveTest do
     view |> form("#handoff-search", %{"archived" => "false"}) |> render_change()
     view |> element("#handoffs-filter-closed") |> render_click()
     assert shown(view) == [3]
+  end
+
+  test "a handoff that isn't there says so, with the way back", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs?id=999")
+    assert has_element?(view, "#handoff-missing", "doesn't exist any more")
+
+    view |> element("#handoff-missing a") |> render_click()
+    assert_patch(view, ~p"/tools/sandbox/handoffs")
+    assert has_element?(view, "#handoffs-header")
+  end
+
+  test "one opened from Projects goes back there", %{conn: conn, username: username} do
+    keep(username, 7)
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/handoffs?id=7&from=projects")
+    assert has_element?(view, "#handoff-back", "Projects")
+
+    view |> element("#handoff-back") |> render_click()
+    assert_patch(view, ~p"/tools/sandbox/projects")
   end
 end

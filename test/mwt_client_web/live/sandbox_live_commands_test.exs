@@ -359,6 +359,32 @@ defmodule MWTClientWeb.SandboxLiveCommandsTest do
              Enum.find(Sandbox.snapshot(username).grants, &(&1.id == "pods"))
   end
 
+  # A grant that always asks, as an agent's own commands do, can't be set
+  # to approve by itself: its card doesn't offer it, and what is kept of
+  # the decision says each use asks, whatever was sent.
+  test "asked to turn on a grant that always asks, the card offers no auto-approve",
+       %{conn: conn, username: username} do
+    {:ok, _} = Sandbox.turn_off(username, "agent-commands")
+
+    {:ok, asked} =
+      Server.call(
+        username,
+        {:request_access, %{grant: "agent-commands", minutes: 15, reason: "r", agent: "claude"}}
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/tools/sandbox/approvals")
+    assert has_element?(view, "#activation-uses-#{asked.id}", "Always asks")
+    refute has_element?(view, "#activation-uses-#{asked.id}-all")
+    assert has_element?(view, "#activation-minutes-#{asked.id}", "15 min (asked)")
+
+    view
+    |> element("#activation-form-#{asked.id}")
+    |> render_submit(%{"ask" => %{"id" => asked.id, "minutes" => "15", "uses" => "all"}})
+
+    assert %{decision: {:turn_on, 15, :ask}} =
+             Enum.find(Sandbox.snapshot(username).history, &(&1.id == asked.id))
+  end
+
   # A fixed call's grade shows on its row; one that is wide or open asks
   # before Auto lets an agent run it with any values, in one click.
   test "a saved command's row shows its grade, and asks before Auto when it is wide or open",

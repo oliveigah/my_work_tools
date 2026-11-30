@@ -58,3 +58,7 @@ npm-debug.log
 /.claude/settings.local.json
 .DS_Store
 *.swp
+
+# The skills folder an agent runtime drops in a workspace it opens (the
+# Antigravity ACP adapter): not the project's.
+/skills/

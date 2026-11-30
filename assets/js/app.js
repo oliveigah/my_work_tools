@@ -29,6 +29,7 @@ import {NoticeTimer} from "./notice_timer"
 import {CodeView} from "./code_view"
 import {DiagramEditor} from "./diagram_editor"
 import {CopyText} from "./copy_text"
+import {Modal} from "./modal"
 import {MarkdownEditor} from "./markdown_editor"
 import {installTextHistory} from "./text_history"
 import {installKeepScroll} from "./keep_scroll"
@@ -37,7 +38,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, NoticeTimer, CodeView, DiagramEditor, CopyText, MarkdownEditor},
+  hooks: {...colocatedHooks, NoticeTimer, CodeView, DiagramEditor, CopyText, MarkdownEditor, Modal},
   // Modifier keys are not sent by default, but shortcuts like Ctrl+Enter need
   // them, and so do lists where Shift and Ctrl/Cmd clicks extend a selection.
   metadata: {

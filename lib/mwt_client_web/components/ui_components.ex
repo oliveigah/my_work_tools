@@ -103,7 +103,13 @@ defmodule MWTClientWeb.UIComponents do
             event.preventDefault()
             this.tip.hasAttribute("data-open") ? this.close() : this.open()
           }
-          this.onKey = (event) => { if (event.key === "Escape") this.close() }
+          // Escape closes an open tip, and only that: not a dialog around it.
+          this.onKey = (event) => {
+            if (event.key === "Escape" && this.tip.hasAttribute("data-open")) {
+              event.stopPropagation()
+              this.close()
+            }
+          }
           this.el.addEventListener("mouseenter", this.show)
           this.el.addEventListener("mouseleave", this.hide)
           this.trigger.addEventListener("focus", this.show)

@@ -206,6 +206,13 @@ body.tauri-window #window-resize { display: block }
     background-color: var(--color-panel);
     color: var(--color-ink);
   }
+
+  /* Keyboard focus shows on every control as it does on `.button`, hand-built
+     ones included; a control's own focus-visible classes win over this. */
+  :where(a, button, summary, [role="button"], [role="tab"], [tabindex]):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
 }
 
 /* Rendered Markdown, as in a note's preview. Only what comrak emits is styled,

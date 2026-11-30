@@ -94,7 +94,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
             >Open one</button>: a repository from your shared folders, or one you closed.
           <% else %>
             No shared folder yet. Every git repository in a folder you share can be a project: <.link
-              navigate={~p"/tools/sandbox/settings"}
+              patch={~p"/tools/sandbox/settings"}
               class="text-accent hover:underline"
             >
               share one
@@ -139,7 +139,8 @@ defmodule MWTClientWeb.SandboxLive.Projects do
   attr :settings, :map, required: true
 
   defp project_card(assigns) do
-    assigns = assign(assigns, waiting: length(assigns.waiting_handoffs))
+    assigns =
+      assign(assigns, waiting: Enum.count(assigns.waiting_handoffs, &(&1.status == :open)))
 
     ~H"""
     <section
@@ -436,6 +437,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
           id={"branches-prune-#{@project.name}"}
           variant="ghost"
           phx-click="prune_branches"
+          data-confirm="Delete the task branches in the VM that nothing needs any more? Only those with nothing of them lost go."
           phx-value-name={@project.name}
           title="Delete the task branches in the VM that nothing needs any more, with nothing of them lost: in no worktree, no task based on them, and each commit on one of your branches or in their handoff. MWT does this too when a slot is freed or taken and when a handoff lands or is closed; mwt worktree prune in the VM does the same."
         >
@@ -543,7 +545,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
                             no handoff yet
                           <% handoff -> %>
                             <.link
-                              patch={~p"/tools/sandbox/handoffs?id=#{handoff.id}"}
+                              patch={~p"/tools/sandbox/handoffs?id=#{handoff.id}&from=projects"}
                               class="text-accent hover:underline"
                             >
                               {handoff_label(handoff)}
@@ -639,7 +641,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
                       <% handoff -> %>
                         ·
                         <.link
-                          patch={~p"/tools/sandbox/handoffs?id=#{handoff.id}"}
+                          patch={~p"/tools/sandbox/handoffs?id=#{handoff.id}&from=projects"}
                           class="text-accent hover:underline"
                         >
                           {handoff_label(handoff)}
@@ -676,6 +678,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
     ~H"""
     <div
       id="open-project-dialog"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-start justify-center p-6 pt-[10vh]"
       role="dialog"
       aria-modal="true"
@@ -763,7 +766,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
     <div class="min-h-0 flex-1 overflow-y-auto pb-2">
       <p :if={@dialog.available.shared == []} class="px-5 py-6 text-center text-[12px] text-muted">
         No shared folder yet: <.link
-          navigate={~p"/tools/sandbox/settings"}
+          patch={~p"/tools/sandbox/settings"}
           class="text-accent hover:underline"
         >share one</.link>, and the repositories in it can be projects.
       </p>
@@ -1199,7 +1202,7 @@ defmodule MWTClientWeb.SandboxLive.Projects do
   defp slot_badge(%{state: :dirty}), do: "uncommitted"
   defp slot_badge(%{state: :foreign}), do: "in the way"
   defp slot_badge(%{free?: true}), do: "free"
-  defp slot_badge(_slot), do: "busy"
+  defp slot_badge(_slot), do: "held"
 
   defp slot_badge_class(%{state: :dirty}), do: "bg-warn-soft/60 text-warn-strong"
   defp slot_badge_class(%{state: :foreign}), do: "bg-bad-soft/40 text-bad"

@@ -123,6 +123,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
 
   attr :view, :any, required: true, doc: "the handoff open, with what was worked out, or nil"
   attr :diff, :boolean, required: true, doc: "whether its diff is shown"
+  attr :from, :string, default: nil, doc: "\"projects\" when opened from Projects"
 
   attr :decision, :string,
     default: "land",
@@ -137,6 +138,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
       <.detail
         view={@view}
         filter={@place.filter}
+        from={@from}
         diff={@diff}
         decision={@decision}
         vm={@vm}
@@ -144,6 +146,18 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
       />
     <% else %>
       <.handoff_list :if={@listing} place={@place} listing={@listing} now={@now} />
+      <div
+        :if={is_nil(@listing)}
+        id="handoff-missing"
+        class="rounded-xl border border-dashed border-line"
+      >
+        <.empty icon="hero-arrow-down-on-square">
+          That handoff doesn't exist any more.
+          <.link patch={~p"/tools/sandbox/handoffs"} class="text-accent hover:underline">
+            See all handoffs
+          </.link>
+        </.empty>
+      </div>
     <% end %>
     """
   end
@@ -177,7 +191,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
     ~H"""
     <.page_header id="handoffs-header" title="Handoffs">
       <:help>
-        You review an agent's work in the VM, in Zed, and ask it to hand off once it's done: it commits, as you, catches up with the branch the task started from and runs mwt handoff. Its commits then wait here to land. Landing syncs what you reviewed as one commit: on the task's base, or any branch you choose where its changes apply without conflicts, or on a new mwt/ branch from it. Nothing is written into your repository until you land it. Every handoff is kept; one landed or closed more than {@archive_after} days ago is archived, and shows when you include the archived ones.
+        You review an agent's work in the VM, in Zed, and ask it to hand off once it's done: it commits, as you, catches up with the branch the task started from and runs mwt handoff. Its commits then wait here to land. Landing brings what you reviewed: its commits as they are (a fast-forward) when the branch hasn't moved since, or as one commit; on the task's base, or any branch you choose where its changes apply without conflicts, or on a new mwt/ branch from it. Nothing is written into your repository until you land it. Every handoff is kept; one landed or closed more than {@archive_after} days ago is archived, and shows when you include the archived ones.
       </:help>
     </.page_header>
 
@@ -194,7 +208,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
             )
           ]}
         >
-          <.icon name="hero-arrow-down-on-square" class="size-4" /> {@waiting} Waiting to land
+          <.icon name="hero-arrow-down-on-square" class="size-4" /> {@waiting} Open
         </.link>
         <.link
           patch={~p"/tools/sandbox/handoffs?filter=closed"}
@@ -295,7 +309,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
               <% @term != "" and @filter == "closed" -> %>
                 No handoff landed or closed mentions “{@term}”.
               <% @term != "" -> %>
-                No handoff waiting to land mentions “{@term}”.
+                No open handoff mentions “{@term}”.
               <% @filter == "closed" and @place.archived? -> %>
                 Nothing landed or closed in these days.
               <% @filter == "closed" -> %>
@@ -417,6 +431,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
 
   attr :view, :map, required: true
   attr :filter, :string, required: true, doc: "the half of the list it goes back to"
+  attr :from, :string, default: nil, doc: "\"projects\" when it goes back to Projects"
   attr :diff, :boolean, required: true
   attr :decision, :string, required: true
   attr :vm, :any, required: true
@@ -432,15 +447,17 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
       <div>
         <.link
           patch={
-            if(@filter == "closed",
-              do: ~p"/tools/sandbox/handoffs?filter=closed",
-              else: ~p"/tools/sandbox/handoffs"
-            )
+            cond do
+              @from == "projects" -> ~p"/tools/sandbox/projects"
+              @filter == "closed" -> ~p"/tools/sandbox/handoffs?filter=closed"
+              true -> ~p"/tools/sandbox/handoffs"
+            end
           }
           id="handoff-back"
           class="inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-ink"
         >
-          <.icon name="hero-arrow-left-micro" class="size-3.5" /> Handoffs
+          <.icon name="hero-arrow-left-micro" class="size-3.5" />
+          {if @from == "projects", do: "Projects", else: "Handoffs"}
         </.link>
         <h1 id="handoff-title" class="mt-2 text-xl font-semibold tracking-tight text-ink">
           {@handoff.title} <span class="font-normal text-faint">#{@handoff.id}</span>
@@ -498,7 +515,13 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
           <.details view={@view} vm={@vm} />
           <.description handoff={@handoff} now={@now} />
           <.summary_timeline :if={@handoff.summary != []} entries={@handoff.summary} />
-          <.what_lands handoff={@handoff} facts={@facts} diff={@view.diff} shown?={@diff} />
+          <.what_lands
+            handoff={@handoff}
+            facts={@facts}
+            diff={@view.diff}
+            shown?={@diff}
+            from={@from}
+          />
           <.timeline handoff={@handoff} now={@now} />
         </div>
       </div>
@@ -806,7 +829,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
                 class="w-full justify-center"
                 phx-click="undo_handoff"
                 phx-value-id={@handoff.id}
-                data-confirm="Take it back out? Your branch goes back to where it was before."
+                data-confirm="Undo the landing? Your branch goes back to where it was before."
               >
                 <.icon name="hero-arrow-uturn-left-micro" class="size-3.5" /> Undo the landing
               </.button>
@@ -828,7 +851,8 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
           <% _waiting -> %>
             <div
               id="handoff-choices"
-              role="tablist"
+              role="group"
+              aria-label="Your decision"
               class="grid grid-cols-3 gap-1 border-b border-line-soft p-2"
             >
               <.choice
@@ -878,8 +902,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
     <button
       type="button"
       id={"handoff-choose-#{@value}"}
-      role="tab"
-      aria-selected={to_string(@value == @chosen)}
+      aria-pressed={to_string(@value == @chosen)}
       phx-click="handoff_decision"
       phx-value-choice={@value}
       class={[
@@ -946,7 +969,9 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
           value={@handoff.head}
         />
         <label class="flex flex-col gap-1">
-          <span class="text-[11px] font-medium text-muted">Land on</span>
+          <span id="handoff-onto-label" class="text-[11px] font-medium text-muted">
+            {if @accept.how == "branch", do: "New branch from", else: "Land on"}
+          </span>
           <select
             id="handoff-onto"
             name={@accept.form[:onto].name}
@@ -965,11 +990,11 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
           </select>
         </label>
         <div class="flex flex-col items-start gap-1">
-          <span class="text-[11px] font-medium text-muted">As</span>
+          <span class="text-[11px] font-medium text-muted">Where</span>
           <.pills
             id="handoff-how"
             name={@accept.form[:how].name}
-            options={[{"commit", "New commit"}, {"branch", "New branch"}]}
+            options={[{"commit", "On that branch"}, {"branch", "On a new branch"}]}
             checked={@accept.how}
           />
         </div>
@@ -1184,7 +1209,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
         phx-value-id={@handoff.id}
         phx-disable-with="Catching up…"
         title={"MWT replays its commits onto #{@plan.from} in its own store, never in your repository: a new revision that lands as it is. Its checks ran before that."}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-white transition-all hover:brightness-110"
+        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-deep transition-all hover:brightness-110"
       >
         <.icon name="hero-arrow-path-micro" class="size-3.5" /> Catch up here
       </button>
@@ -1197,7 +1222,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
           "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all",
           if(@here,
             do: "border border-line bg-panel text-ink hover:border-accent/50 hover:text-accent",
-            else: "bg-accent text-white hover:brightness-110"
+            else: "bg-accent text-deep hover:brightness-110"
           )
         ]}
       >
@@ -1299,6 +1324,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
   attr :facts, :any, required: true
   attr :diff, :any, required: true
   attr :shown?, :boolean, required: true
+  attr :from, :string, default: nil
 
   defp what_lands(assigns) do
     ~H"""
@@ -1315,9 +1341,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
         <.link
           :if={@facts}
           patch={
-            if @shown?,
-              do: ~p"/tools/sandbox/handoffs?id=#{@handoff.id}",
-              else: ~p"/tools/sandbox/handoffs?id=#{@handoff.id}&diff=1"
+            ~p"/tools/sandbox/handoffs?#{[id: @handoff.id] ++ if(@shown?, do: [], else: [diff: 1]) ++ if(@from, do: [from: @from], else: [])}"
           }
           id="handoff-diff-toggle"
           class="ml-auto inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-ink"
@@ -1466,7 +1490,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
           :accepted -> "text-violet-strong"
           :closed -> "text-bad"
           :withdrawn -> "text-warn-strong"
-          _waiting -> "text-ok-strong"
+          _waiting -> "text-accent"
         end
       ]}
     />
@@ -1478,7 +1502,7 @@ defmodule MWTClientWeb.SandboxLive.Handoffs do
   defp state_pill(assigns) do
     {label, classes} =
       case assigns.status do
-        :open -> {"Waiting to land", "bg-ok-soft text-ok-strong"}
+        :open -> {"Waiting to land", "bg-accent-soft text-accent-strong"}
         :withdrawn -> {"Taken back", "bg-warn-soft text-warn-strong"}
         :accepted -> {"Landed", "bg-violet/15 text-violet-strong"}
         :closed -> {"Closed", "bg-bad-soft text-bad"}

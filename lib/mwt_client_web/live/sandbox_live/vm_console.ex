@@ -298,9 +298,10 @@ defmodule MWTClientWeb.SandboxLive.VmConsole do
             id="console-clear"
             variant="ghost"
             phx-click="console_clear"
-            title="Forget every run kept here. The activity log keeps its line of each."
+            data-confirm="Forget every run kept here? The Overview's terminal loses them too; the activity log keeps its line of each."
+            title="Forget every run kept here, here and in the Overview's terminal. The activity log keeps its line of each."
           >
-            Clear
+            Forget runs
           </.button>
         </div>
         <p class="text-[10px] leading-4 text-faint">

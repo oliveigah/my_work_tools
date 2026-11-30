@@ -102,8 +102,8 @@ defmodule MWTClientWeb.SandboxAuditLiveTest do
     assert has_element?(view, "#event-audit-outcome-#{event.id}", "Not allowed")
 
     # The card opens on the Approvals page, as it was decided, read-only.
-    {:ok, view, _html} =
-      view |> element("#event-audit-card-#{event.id}") |> render_click() |> follow_redirect(conn)
+    view |> element("#event-audit-card-#{event.id}") |> render_click()
+    assert_patch(view, ~p"/tools/sandbox/approvals?card=#{card.id}")
 
     assert has_element?(view, "#kept-card #kept-approval-#{card.id}")
     assert has_element?(view, "#kept-choice-#{card.id}", "You denied")

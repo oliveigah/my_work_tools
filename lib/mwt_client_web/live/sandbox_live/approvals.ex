@@ -83,7 +83,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
     <div class="space-y-6">
       <section :if={@kept_card} id="kept-card" class="space-y-2">
         <div class="flex items-center gap-2">
-          <h2 class="flex-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+          <h2 class="flex-1 text-[13px] font-semibold text-ink">
             Decided approval
           </h2>
           <.link
@@ -106,13 +106,30 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
       </section>
       <.running :if={@running != []} running={@running} now={@now} />
 
-      <section id="waiting-approvals" aria-label="Waiting for a decision" class="space-y-3">
-        <h2 class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
+      <section
+        id="waiting-approvals"
+        phx-hook=".KeepFocus"
+        aria-label="Waiting for a decision"
+        class="space-y-3"
+      >
+        <h2
+          id="waiting-approvals-title"
+          tabindex="-1"
+          class="flex items-center gap-2 text-[13px] font-semibold text-ink outline-none"
+        >
           Waiting
           <span class="rounded bg-deep px-1.5 py-0.5 font-mono text-[10px] text-faint">
             {length(@waiting)}
           </span>
         </h2>
+        <p
+          :if={@focus && not Enum.any?(@waiting, &(&1.id == @focus))}
+          id="focus-gone"
+          class="flex items-center gap-2 rounded-lg border border-line bg-deep/40 px-3 py-2 text-[12px] text-muted"
+        >
+          <.icon name="hero-information-circle-micro" class="size-4 shrink-0 text-accent" />
+          The request you opened isn't waiting any more: it was decided or gave up. Decided, below, has it.
+        </p>
         <div :if={@waiting == []} class="rounded-xl border border-dashed border-line">
           <.empty icon="hero-hand-raised" id="no-waiting-approvals">
             Nothing is waiting. Asks from <code class="font-mono">mwt request</code>
@@ -131,6 +148,33 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
           focused={approval.id == @focus}
         />
       </section>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".KeepFocus">
+        // A card you decided on leaves the list, and the focus with it: it
+        // goes to the card that took its place, or to the list's title.
+        // The card itself, not one of its buttons: a second Enter decides
+        // nothing.
+        export default {
+          mounted() {
+            this.at = null
+            this.onFocusIn = (event) => {
+              const card = this.cards().find(card => card.contains(event.target))
+              this.at = card ? this.cards().indexOf(card) : null
+            }
+            this.el.addEventListener("focusin", this.onFocusIn)
+          },
+          updated() {
+            const lost = !document.activeElement || document.activeElement === document.body
+            if (this.at === null || !lost) return
+            const cards = this.cards()
+            const card = cards[Math.min(this.at, cards.length - 1)]
+            const target = card || this.el.querySelector("#waiting-approvals-title")
+            target?.focus({preventScroll: true})
+          },
+          cards() {
+            return [...this.el.children].filter(child => /^approval-/.test(child.id))
+          },
+        }
+      </script>
 
       <.card id="approval-history" title="Decided" body_class="">
         <:help>The latest 100 decisions, newest first.</:help>
@@ -293,6 +337,8 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
     ~H"""
     <article
       id={if(@kept, do: "kept-approval-#{@approval.id}", else: "approval-#{@approval.id}")}
+      tabindex="-1"
+      aria-label={@approval.title}
       class={[
         "rounded-xl border bg-panel shadow-sm shadow-black/5 transition-shadow hover:shadow-md dark:shadow-black/30",
         if(@alarm, do: "border-bad/50 border-l-4", else: "border-line"),
@@ -728,7 +774,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
         >
           <.icon name="hero-key-micro" class="size-3.5 text-warn" />
           <.link
-            navigate={~p"/tools/sandbox/grants/#{grant.id}"}
+            patch={~p"/tools/sandbox/grants/#{grant.id}"}
             class="font-medium text-ink hover:text-accent"
           >
             {grant.name}
@@ -1030,7 +1076,6 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
         <.use_choices
           approval={@approval}
           grant={@grant}
-          allow="Allow"
           similar={@diff_kind && "Changes to this #{noun(@tool.kind)}"}
           similar_detail="Further changes to it from the VM go through without asking, each kept as a version."
           every="Any call it covers, without asking."
@@ -1154,7 +1199,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
             end}
             <.link
               :if={not @kept && @grant && not @approval.repin}
-              navigate={~p"/tools/sandbox/grants/#{@grant.id}"}
+              patch={~p"/tools/sandbox/grants/#{@grant.id}"}
               class="text-accent underline-offset-2 hover:underline"
             >
               Auto-approve it on its page
@@ -1388,7 +1433,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
   def running(assigns) do
     ~H"""
     <section id="running-commands" aria-label="Running on this machine" class="space-y-2">
-      <h2 class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
+      <h2 class="flex items-center gap-2 text-[13px] font-semibold text-ink">
         <span class="relative flex size-2">
           <span class="absolute inline-flex size-full animate-ping rounded-full bg-bad/60"></span>
           <span class="relative inline-flex size-2 rounded-full bg-bad"></span>
@@ -1423,6 +1468,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
           id={"stop-command-#{approval.id}"}
           phx-click="stop_command"
           phx-value-id={approval.id}
+          data-confirm="Stop this command? It ends where it is, and the agent hears it was stopped."
           disabled={approval.run.stopped}
           class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-bad/40 px-2.5 py-1 text-xs font-medium text-bad transition-colors hover:bg-bad-soft/40 disabled:cursor-default disabled:opacity-50"
         >
@@ -1705,12 +1751,22 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
   defp activation_card(assigns) do
     approval = assigns.approval
 
+    # The choices in the order the Grants page has them, whatever was asked:
+    # the one asked for is marked, and put in its place when it isn't one.
+    standard = MWTClientWeb.SandboxLive.Grants.durations()
+
     durations =
-      Enum.uniq_by(
-        [{approval.minutes, "#{minutes_words(approval.minutes)} (asked)"}] ++
-          [{15, "15 min"}, {60, "1 h"}, {240, "4 h"}, {"until_off", "Until off"}],
-        &elem(&1, 0)
+      if(is_nil(approval.minutes) or List.keymember?(standard, approval.minutes, 0),
+        do: standard,
+        else:
+          Enum.sort_by(
+            [{approval.minutes, minutes_words(approval.minutes)} | standard],
+            &elem(&1, 0)
+          )
       )
+      |> Enum.map(fn {value, words} ->
+        if value == approval.minutes, do: {value, words <> " (asked)"}, else: {value, words}
+      end)
 
     assigns =
       assign(assigns,
@@ -1842,8 +1898,18 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
               <.pills
                 id={"activation-uses-#{@approval.id}"}
                 name={@form[:uses].name}
-                options={[{"ask", "Ask each time"}, {"all", "Auto-approve"}]}
-                checked={if(Grant.default_uses(@grant) == :all, do: "all", else: "ask")}
+                options={
+                  if(Grant.always_asks?(@grant),
+                    do: [{"ask", "Always asks"}],
+                    else: [{"ask", "Ask each time"}, {"all", "Auto-approve"}]
+                  )
+                }
+                checked={
+                  if(Grant.default_uses(@grant) == :all and not Grant.always_asks?(@grant),
+                    do: "all",
+                    else: "ask"
+                  )
+                }
               />
               <button
                 type="submit"
@@ -1989,7 +2055,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
     ]}>
       {case @approval.status do
         :allowed -> "Turned on"
-        :timed_out -> "Gave up"
+        :timed_out -> "No answer"
         _ -> "Declined"
       end}
     </span>
@@ -1998,17 +2064,21 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
 
   defp decided_badge(%{approval: %Approval{kind: :command}} = assigns) do
     ~H"""
-    <span class={[
-      "inline-flex w-[4.5rem] shrink-0 items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
-      cond do
-        @approval.run && @approval.run.state == :done -> "bg-bad-soft/50 text-bad"
-        @approval.status == :timed_out -> "bg-warn-soft/60 text-warn-strong"
-        true -> "bg-hover text-muted"
-      end
-    ]}>
+    <span class={
+      [
+        "inline-flex w-[4.5rem] shrink-0 items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
+        cond do
+          # Allowed, as a grant an agent asked for turns on: violet, the tone
+          # of answering an agent; red is for what was denied.
+          @approval.run && @approval.run.state == :done -> "bg-violet/15 text-violet-strong"
+          @approval.status == :timed_out -> "bg-warn-soft/60 text-warn-strong"
+          true -> "bg-hover text-muted"
+        end
+      ]
+    }>
       {cond do
         @approval.run && @approval.run.state == :done -> "Ran"
-        @approval.status == :timed_out -> "Gave up"
+        @approval.status == :timed_out -> "No answer"
         true -> "Declined"
       end}
     </span>

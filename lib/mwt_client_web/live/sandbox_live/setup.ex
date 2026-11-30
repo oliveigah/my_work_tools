@@ -143,6 +143,7 @@ defmodule MWTClientWeb.SandboxLive.Setup do
   end
 
   defp start_label(%{busy: busy}) when is_binary(busy), do: busy
+  defp start_label(%{exists?: true, stale?: true}), do: "Recreate and start…"
   defp start_label(%{exists?: true}), do: "Start"
   defp start_label(_vm), do: "Create and start"
 

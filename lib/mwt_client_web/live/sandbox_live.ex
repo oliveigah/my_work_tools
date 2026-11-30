@@ -106,6 +106,7 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(:resource, nil)
      |> assign(:grant_term, "")
      |> assign(:grant_filters, Grants.filters())
+     |> assign(:grant_kept, nil)
      |> assign(:resource_filters, ResourcePages.resource_filters())
      |> assign(:resource_page, 1)
      |> assign(:grant_page, 1)
@@ -157,6 +158,7 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(:share_error, nil)
      |> assign(:handoff_id, nil)
      |> assign(:handoff_diff, false)
+     |> assign(:handoff_from, nil)
      |> assign(:handoff_place, HandoffsPage.place())
      |> assign(:handoff_listing, nil)
      |> assign(:handoff_view, nil)
@@ -257,7 +259,10 @@ defmodule MWTClientWeb.SandboxLive do
           assign(socket, :grant_id, params["id"])
 
         :grants ->
-          socket = assign(socket, :grants_tab, Grants.tab(params["tab"]))
+          socket =
+            socket
+            |> assign(:grants_tab, Grants.tab(params["tab"]))
+            |> assign(:grant_kept, nil)
 
           # All grants and On now, the tabs Grants replaced: the list,
           # showing every grant or what is on.
@@ -311,7 +316,12 @@ defmodule MWTClientWeb.SandboxLive do
           id = handoff_id(params["id"])
 
           socket
-          |> assign(handoff_id: id, handoff_diff: params["diff"] == "1")
+          |> assign(
+            handoff_id: id,
+            handoff_diff: params["diff"] == "1",
+            # Opened from Projects, its way back goes there.
+            handoff_from: if(params["from"] == "projects", do: "projects")
+          )
           |> handoff_list_place(id, params["filter"])
           # Another handoff opens on landing it.
           |> then(
@@ -437,6 +447,7 @@ defmodule MWTClientWeb.SandboxLive do
                   now={@now}
                   term={@grant_term}
                   filters={@grant_filters}
+                  kept={@grant_kept}
                   page={@grant_page}
                   resource_filters={@resource_filters}
                   resource_page={@resource_page}
@@ -557,6 +568,7 @@ defmodule MWTClientWeb.SandboxLive do
                   listing={@handoff_listing}
                   view={@handoff_view}
                   diff={@handoff_diff}
+                  from={@handoff_from}
                   decision={@handoff_decision}
                   vm={@vm}
                   now={@now}
@@ -656,7 +668,7 @@ defmodule MWTClientWeb.SandboxLive do
             type="button"
             id="sidebar-vm-start"
             phx-click="start_vm"
-            title="Start the VM"
+            title={if(@vm.stale?, do: "Recreate and start the VM", else: "Start the VM")}
             class="flex size-7 cursor-pointer items-center justify-center rounded-md text-ok transition-colors hover:bg-ok-soft/50"
           >
             <.icon name="hero-play-solid" class="size-3.5" />
@@ -666,6 +678,7 @@ defmodule MWTClientWeb.SandboxLive do
             type="button"
             id="sidebar-vm-stop"
             phx-click="stop_vm"
+            data-confirm="Stop the VM? Every agent and program running in it ends."
             title="Stop the VM"
             class="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-bad"
           >
@@ -764,6 +777,7 @@ defmodule MWTClientWeb.SandboxLive do
             "size-1.5 shrink-0 rounded-full",
             cond do
               @image.building? -> "bg-warn motion-safe:animate-pulse"
+              @image[:error] -> "bg-bad"
               @image.loaded? -> "bg-ok"
               true -> "bg-faint"
             end
@@ -797,6 +811,7 @@ defmodule MWTClientWeb.SandboxLive do
     ~H"""
     <div
       id="sandbox-confirm"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -818,13 +833,20 @@ defmodule MWTClientWeb.SandboxLive do
           </div>
         </div>
         <div class="mt-4 flex items-center justify-end gap-2">
-          <.button type="button" id="sandbox-confirm-cancel" phx-click="cancel_confirm">Cancel</.button>
+          <%!-- Cancel has focus: Enter on opening doesn't remove anything. --%>
+          <.button
+            type="button"
+            id="sandbox-confirm-cancel"
+            phx-click="cancel_confirm"
+            data-modal-focus
+          >
+            Cancel
+          </.button>
           <.button
             type="button"
             id="sandbox-confirm-accept"
             variant="danger"
             phx-click="accept_confirm"
-            phx-mounted={JS.focus()}
           >
             {@confirm.label}
           </.button>
@@ -974,7 +996,7 @@ defmodule MWTClientWeb.SandboxLive do
           socket
 
         {:error, :to_review} ->
-          put_notice(socket, :info, "Review it first",
+          put_notice(socket, :warning, "Review it first",
             body: "An agent proposed it: it starts off until you accept it."
           )
 
@@ -986,6 +1008,7 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   def handle_event("turn_on", %{"id" => id}, socket) do
+    socket = keep_grant_rows(socket)
     minutes = socket.assigns.durations |> duration(id) |> to_minutes()
 
     uses =
@@ -1001,7 +1024,7 @@ defmodule MWTClientWeb.SandboxLive do
           socket
 
         {:error, :to_review} ->
-          put_notice(socket, :info, "Review it first",
+          put_notice(socket, :warning, "Review it first",
             body: "An agent proposed it. Accept it on its page, then it can turn on."
           )
 
@@ -1054,8 +1077,18 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   def handle_event("turn_off", %{"id" => id}, socket) do
-    {:ok, _grant} = Sandbox.turn_off(socket.assigns.username, id)
-    {:noreply, refresh(socket)}
+    socket = keep_grant_rows(socket)
+
+    case Sandbox.turn_off(socket.assigns.username, id) do
+      {:ok, _grant} ->
+        {:noreply, refresh(socket)}
+
+      {:error, _reason} ->
+        {:noreply,
+         socket
+         |> put_notice(:warning, "Not turned off", body: "That grant doesn't exist any more.")
+         |> refresh()}
+    end
   end
 
   # Try it as the VM: one command at a time, run in the VM from here. Each
@@ -1170,8 +1203,13 @@ defmodule MWTClientWeb.SandboxLive do
 
     socket =
       case result do
-        {:error, :storage} -> put_flash(socket, :error, "MWT could not save the resource lock.")
-        _ -> socket
+        {:error, :storage} ->
+          put_notice(socket, :error, "The lock isn't saved",
+            body: "MWT could not save the resource lock: nothing changed."
+          )
+
+        _ ->
+          socket
       end
 
     {:noreply, refresh(socket)}
@@ -1271,8 +1309,17 @@ defmodule MWTClientWeb.SandboxLive do
     {:noreply, update(socket, :resource_form, &%{&1 | form: to_form(params, as: :resource)})}
   end
 
-  def handle_event("close_resource_form", _params, socket),
-    do: {:noreply, assign(socket, :resource_form, nil)}
+  # Opened from the add-grant dialog, cancelling it goes back there, still
+  # answering the ask it was opened from.
+  def handle_event("close_resource_form", _params, socket) do
+    socket =
+      case socket.assigns.resource_form do
+        %{then_grant: %{} = then} -> assign(socket, :adding, Map.put(then, :step, :pick))
+        _other -> socket
+      end
+
+    {:noreply, assign(socket, :resource_form, nil)}
+  end
 
   def handle_event("save_resource", %{"resource" => params} = event, socket) do
     %{kind: kind, editing: editing} = socket.assigns.resource_form
@@ -1395,25 +1442,32 @@ defmodule MWTClientWeb.SandboxLive do
          |> refresh()}
 
       {:error, _gone} ->
-        {:noreply, socket |> put_notice(:info, "That was already settled") |> refresh()}
+        {:noreply, socket |> settled_notice() |> refresh()}
     end
   end
 
   # Declined on its page: its card's answer, or, the card gone, removed.
-  def handle_event("decline_resource", %{"kind" => kind, "id" => id}, socket)
+  # Declining a proposed resource removes it and what was proposed over
+  # it: asked first, as removing a proposed grant is.
+  def handle_event("confirm_decline_resource", %{"kind" => kind, "id" => id}, socket)
       when kind in ["credential", "network"] do
     resource = MWTClient.Sandbox.Resource.from_path(kind, id)
-    username = socket.assigns.username
 
-    case Enum.find(socket.assigns.waiting, &(&1.resource == resource)) do
-      nil -> Sandbox.delete_resource(username, resource)
-      ask -> Sandbox.decide(username, ask.id, :decline)
-    end
+    name =
+      MWTClient.Sandbox.Resource.name(
+        resource,
+        socket.assigns.credentials,
+        socket.assigns.networks
+      )
 
     {:noreply,
-     socket
-     |> put_notice(:info, "Declined and removed")
-     |> push_navigate(to: ~p"/tools/sandbox/grants?tab=resources")}
+     assign(socket, :confirm, %{
+       title: "Decline #{name}?",
+       message:
+         "It is removed, with every grant proposed over it, and the agent that proposed it hears you declined it.",
+       label: "Decline",
+       action: {:decline_resource, resource, name}
+     })}
   end
 
   def handle_event("confirm_delete_resource", %{"kind" => kind, "id" => id}, socket)
@@ -1707,7 +1761,7 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_event("save_command", %{"id" => id}, socket) do
     case Enum.find(socket.assigns.waiting, &(&1.id == id and &1.kind == :command)) do
       nil ->
-        {:noreply, put_notice(socket, :info, "That was already settled")}
+        {:noreply, settled_notice(socket)}
 
       approval ->
         {:ok, preset} = Presets.find("saved_command")
@@ -1741,6 +1795,8 @@ defmodule MWTClientWeb.SandboxLive do
       socket
       |> assign(:grant_term, String.slice(params["term"] || socket.assigns.grant_term, 0, 200))
       |> assign(:grant_filters, Grants.filters(params))
+      # Searched or filtered again: the list sorts as it does, no row kept.
+      |> assign(:grant_kept, nil)
       |> assign(:grant_page, 1)
 
     # Filtered from another tab (Show them, of what agents proposed): the
@@ -1778,14 +1834,22 @@ defmodule MWTClientWeb.SandboxLive do
     {:noreply,
      socket
      |> update(:grant_filters, fn filters -> %{filters | labels: filters.labels -- [label]} end)
+     |> assign(:grant_kept, nil)
      |> assign(:grant_page, 1)}
   end
 
   def handle_event("clear_grant_search", _params, socket),
-    do: {:noreply, assign(socket, grant_term: "", grant_page: 1)}
+    do: {:noreply, assign(socket, grant_term: "", grant_page: 1, grant_kept: nil)}
 
   def handle_event("clear_grant_filters", _params, socket),
-    do: {:noreply, assign(socket, grant_term: "", grant_filters: Grants.filters(), grant_page: 1)}
+    do:
+      {:noreply,
+       assign(socket,
+         grant_term: "",
+         grant_filters: Grants.filters(),
+         grant_page: 1,
+         grant_kept: nil
+       )}
 
   # A page of All grants; the page shows it within the pages there are.
   def handle_event("grants_page", %{"page" => page}, socket) do
@@ -2021,11 +2085,17 @@ defmodule MWTClientWeb.SandboxLive do
         else:
           "Anything waiting on it is refused, agents' asks included. Its allowances go with it. Its resource stays."
 
+    # A proposal is declined, as it is on Approvals; a grant of yours, removed.
+    {title, label} =
+      if Grant.to_review?(grant),
+        do: {"Decline #{grant.name}?", "Decline"},
+        else: {"Remove #{grant.name}?", "Remove"}
+
     {:noreply,
      assign(socket, :confirm, %{
-       title: "Remove #{grant.name}?",
+       title: title,
        message: message,
-       label: "Remove",
+       label: label,
        action: {:delete_grant, id}
      })}
   end
@@ -2036,32 +2106,78 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_event("accept_confirm", _params, socket) do
     case socket.assigns.confirm.action do
       {:delete_grant, id} ->
+        name = (socket.assigns.grant_map[id] || %{name: "That grant"}).name
+
         case Sandbox.delete_grant(socket.assigns.username, id) do
           {:error, :built_in} ->
             {:noreply,
              socket
              |> assign(:confirm, nil)
-             |> put_notice(:info, "It is built in", body: "Turn it off instead.")}
+             |> put_notice(:warning, "#{name} is built in", body: "Turn it off instead.")}
 
-          _done ->
+          {:error, :not_found} ->
             {:noreply,
              socket
              |> assign(:confirm, nil)
+             |> put_notice(:warning, "#{name} was already gone")
+             |> push_patch(to: ~p"/tools/sandbox/grants")}
+
+          :ok ->
+            {:noreply,
+             socket
+             |> assign(:confirm, nil)
+             |> put_notice(:success, "Removed #{name}")
              |> push_patch(to: ~p"/tools/sandbox/grants")}
         end
 
       {:delete_resource, resource} ->
         socket = assign(socket, :confirm, nil)
 
+        name =
+          MWTClient.Sandbox.Resource.name(
+            resource,
+            socket.assigns.credentials,
+            socket.assigns.networks
+          )
+
         case Sandbox.delete_resource(socket.assigns.username, resource) do
           :ok ->
             {:noreply,
              socket
-             |> put_notice(:success, "Removed")
+             |> put_notice(:success, "Removed #{name}")
              |> push_patch(to: ~p"/tools/sandbox/grants?tab=resources")}
 
-          {:error, _reason} ->
-            {:noreply, refresh(socket)}
+          {:error, reason} ->
+            {:noreply,
+             socket
+             |> put_notice(:warning, "#{name} isn't removed", body: resource_refusal(reason))
+             |> refresh()}
+        end
+
+      {:decline_resource, resource, name} ->
+        socket = assign(socket, :confirm, nil)
+        username = socket.assigns.username
+
+        result =
+          case Enum.find(socket.assigns.waiting, &(&1.resource == resource)) do
+            nil -> Sandbox.delete_resource(username, resource)
+            ask -> Sandbox.decide(username, ask.id, :decline)
+          end
+
+        case result do
+          :ok ->
+            {:noreply,
+             socket
+             |> put_notice(:success, "Declined #{name}",
+               body: "It is removed, with what was proposed over it."
+             )
+             |> push_patch(to: ~p"/tools/sandbox/grants?tab=resources")}
+
+          {:error, reason} ->
+            {:noreply,
+             socket
+             |> put_notice(:warning, "#{name} isn't declined", body: resource_refusal(reason))
+             |> refresh()}
         end
     end
   end
@@ -2361,8 +2477,11 @@ defmodule MWTClientWeb.SandboxLive do
 
   def handle_event("open_workspace", _params, socket) do
     case Sandbox.open_workspace(socket.assigns.username) do
-      :ok -> {:noreply, socket}
-      {:error, why} -> {:noreply, put_flash(socket, :error, why)}
+      :ok ->
+        {:noreply, socket}
+
+      {:error, why} ->
+        {:noreply, put_notice(socket, :error, "The workspace didn't open", body: why)}
     end
   end
 
@@ -2373,7 +2492,14 @@ defmodule MWTClientWeb.SandboxLive do
 
   def handle_event("remove_share", %{"path" => path}, socket) do
     :ok = Sandbox.remove_share(socket.assigns.username, path)
-    {:noreply, refresh(socket)}
+
+    {:noreply,
+     socket
+     |> put_notice(:success, "Stopped sharing",
+       source: path,
+       body: "The VM's copy of it goes now."
+     )
+     |> refresh()}
   end
 
   # The Runtime tab's form reports each change, so the meters follow what
@@ -2696,7 +2822,16 @@ defmodule MWTClientWeb.SandboxLive do
     do: {:noreply, assign(socket, :monitor_by, if(by == "memory", do: :memory, else: :cpu))}
 
   def handle_event("forget_project", %{"name" => name}, socket) do
-    Projects.forget(socket.assigns.username, name)
+    socket =
+      case Projects.forget(socket.assigns.username, name) do
+        :ok ->
+          put_notice(socket, :success, "Forgot #{name}",
+            body: "Its settings are gone; its clone and worktrees stay in the VM."
+          )
+
+        {:error, reason} ->
+          put_notice(socket, :warning, "#{name} isn't forgotten", body: Projects.explain(reason))
+      end
 
     socket =
       case socket.assigns.project_dialog do
@@ -2831,7 +2966,7 @@ defmodule MWTClientWeb.SandboxLive do
     handoff_action(
       socket,
       Handoffs.undo(socket.assigns.username, handoff_id(id)),
-      "Taken back out"
+      {"Landing undone", "Landing not undone"}
     )
   end
 
@@ -2858,12 +2993,21 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   def handle_event("close_handoff", %{"id" => id}, socket) do
-    handoff_action(socket, Handoffs.close(socket.assigns.username, handoff_id(id)), "Closed")
+    handoff_action(
+      socket,
+      Handoffs.close(socket.assigns.username, handoff_id(id)),
+      {"Closed", "Not closed"}
+    )
   end
 
   def handle_event("reopen_handoff", %{"id" => id}, socket) do
     socket = assign(socket, :handoff_decision, "land")
-    handoff_action(socket, Handoffs.reopen(socket.assigns.username, handoff_id(id)), "Reopened")
+
+    handoff_action(
+      socket,
+      Handoffs.reopen(socket.assigns.username, handoff_id(id)),
+      {"Reopened", "Not reopened"}
+    )
   end
 
   # Fills in what MWT suggests; Apply keeps it.
@@ -2923,6 +3067,14 @@ defmodule MWTClientWeb.SandboxLive do
          )}
     end
   end
+
+  # What you type in the Build tab is kept as you type it, so it is still
+  # there after another tab or page, until you save it.
+  def handle_event("layer_changed", %{"layer" => params}, socket),
+    do: {:noreply, assign(socket, :layer_form, to_form(params, as: :layer))}
+
+  def handle_event("image_name_changed", %{"image_name" => params}, socket),
+    do: {:noreply, assign(socket, :name_form, to_form(params, as: :image_name))}
 
   def handle_event("reset_layer", _params, socket) do
     {:noreply,
@@ -3317,6 +3469,15 @@ defmodule MWTClientWeb.SandboxLive do
     id = socket.assigns[:handoff_id]
     handoff = id && kept_handoff(username, id)
 
+    # Worked out again for the same handoff (the diff shown or hidden, a
+    # landing that didn't happen, a catch-up), it keeps where and how you
+    # chose to land it.
+    chosen =
+      case socket.assigns[:handoff_view] do
+        %{handoff: %{id: ^id}, accept: %{} = accept} -> accept
+        _other -> nil
+      end
+
     view =
       if socket.assigns[:page] == :handoffs and handoff do
         {facts, error} =
@@ -3333,7 +3494,7 @@ defmodule MWTClientWeb.SandboxLive do
             if(facts && socket.assigns.handoff_diff,
               do: ok(Handoffs.diff(username, id, facts.merge_base))
             ),
-          accept: nil,
+          accept: chosen,
           worktree: nil
         }
 
@@ -3446,7 +3607,7 @@ defmodule MWTClientWeb.SandboxLive do
     end
   end
 
-  defp handoff_action(socket, result, done) do
+  defp handoff_action(socket, result, {done, not_done}) do
     case result do
       {:ok, handoff} ->
         {:noreply,
@@ -3460,7 +3621,7 @@ defmodule MWTClientWeb.SandboxLive do
          socket
          |> refresh()
          |> assign_handoff()
-         |> put_notice(:warning, "That didn't happen", body: Handoffs.explain(reason))}
+         |> put_notice(:warning, not_done, body: Handoffs.explain(reason))}
     end
   end
 
@@ -4124,7 +4285,7 @@ defmodule MWTClientWeb.SandboxLive do
         socket
 
       {:error, :not_waiting} ->
-        put_notice(socket, :info, "That was already settled")
+        settled_notice(socket)
 
       {:error, :bad_decision} ->
         put_notice(socket, :error, "That choice doesn't fit this approval")
@@ -4214,21 +4375,59 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   # Why a grant didn't turn on, or wasn't accepted, said where you clicked.
+  # A grant switched in the Grants list: the rows shown stay where they
+  # are while the search and filters do (`Grants.catalog/5`), so the next
+  # click lands on the grant it was aimed at.
+  defp keep_grant_rows(%{assigns: %{page: :grants, grants_tab: "grants"} = assigns} = socket) do
+    case assigns.grant_kept do
+      %{term: term, filters: filters}
+      when term == assigns.grant_term and filters == assigns.grant_filters ->
+        socket
+
+      _other ->
+        assign(socket, :grant_kept, %{
+          ids:
+            Grants.row_ids(assigns.grants, assigns.grant_term, assigns.grant_filters, assigns.now),
+          term: assigns.grant_term,
+          filters: assigns.grant_filters
+        })
+    end
+  end
+
+  defp keep_grant_rows(socket), do: socket
+
+  defp resource_refusal(:built_in), do: "It is built in: lock it instead."
+  defp resource_refusal(:not_found), do: "It was already gone."
+  defp resource_refusal(:not_waiting), do: "Its ask was already settled."
+  defp resource_refusal(_other), do: "Nothing changed: try again."
+
+  # An answer that came after the ask was settled, elsewhere or by its
+  # timer: what you chose didn't happen, and it stays on screen to say so.
+  defp settled_notice(socket),
+    do:
+      put_notice(socket, :warning, "That was already settled",
+        body: "Nothing you chose here happened: see what was decided under Decided."
+      )
+
   defp turn_on_notice(socket, :no_value),
     do:
-      put_notice(socket, :info, "Paste its value first",
+      put_notice(socket, :warning, "Paste its value first",
         body:
           "Its credential has no value yet: every use would be refused. Paste it on the credential's page."
       )
 
   defp turn_on_notice(socket, :resource_to_review),
     do:
-      put_notice(socket, :info, "Accept its resource first",
+      put_notice(socket, :warning, "Accept its resource first",
         body:
           "An agent proposed the credential or network it is over. Accept that on its page, then this grant."
       )
 
-  defp turn_on_notice(socket, _other), do: socket
+  defp turn_on_notice(socket, :not_found),
+    do: put_notice(socket, :warning, "Not turned on", body: "That grant doesn't exist any more.")
+
+  defp turn_on_notice(socket, _other),
+    do: put_notice(socket, :warning, "Not turned on", body: "Nothing changed: try again.")
 
   defp edit_fields(%Grant{} = grant) do
     %{

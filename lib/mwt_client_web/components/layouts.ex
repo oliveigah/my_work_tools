@@ -74,9 +74,14 @@ defmodule MWTClientWeb.Layouts do
 
         <div class="flex-1"></div>
 
+        <%!-- Within the sandbox a patch: the page stays mounted, and what
+             you were changing there, Settings unapplied included, stays. --%>
         <.link
           :if={@sandbox_waiting > 0}
-          navigate={~p"/tools/sandbox/approvals"}
+          {if(@tool && @tool.id == :sandbox,
+            do: [patch: ~p"/tools/sandbox/approvals"],
+            else: [navigate: ~p"/tools/sandbox/approvals"]
+          )}
           id="sandbox-waiting"
           title="Agent requests waiting for you"
           class="group flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-warn/40 bg-warn-soft/40 px-2 text-[11px] font-semibold text-warn-strong transition-colors hover:border-warn/70 hover:bg-warn-soft/70"
@@ -125,7 +130,9 @@ defmodule MWTClientWeb.Layouts do
       </main>
 
       <.flash_group flash={@flash} />
-      <.notice_group notices={@notices} />
+      <%!-- In the sandbox, beside its sidebar: the proxy's and image's
+           health at its foot stays in sight under a notice that stays. --%>
+      <.notice_group notices={@notices} beside_sidebar={!!(@tool && @tool.id == :sandbox)} />
       <div
         :if={@update.status != :idle}
         id="update-notice"
@@ -570,8 +577,9 @@ defmodule MWTClientWeb.Layouts do
           )
         }
         aria-current={@current && @current.id == tool.id && "page"}
+        title={tool.name}
         class={[
-          "group flex h-7 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors",
+          "group flex h-7 shrink-0 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors",
           if(@current && @current.id == tool.id,
             do: "bg-active font-medium text-ink",
             else: "text-muted hover:bg-hover hover:text-ink"
@@ -588,7 +596,8 @@ defmodule MWTClientWeb.Layouts do
             )
           ]}
         />
-        {tool.name}
+        <%!-- Icons alone in a narrow window, so the bar's right end stays in it. --%>
+        <span class="sr-only whitespace-nowrap lg:not-sr-only">{tool.name}</span>
       </.link>
     </nav>
     """
@@ -709,6 +718,7 @@ defmodule MWTClientWeb.Layouts do
   clipped when a long stack has to scroll.
   """
   attr :notices, :list, required: true
+  attr :beside_sidebar, :boolean, default: false, doc: "starts right of a page's sidebar"
 
   def notice_group(assigns) do
     {persistent, passing} = Enum.split_with(assigns.notices, &Notices.persistent?/1)
@@ -719,7 +729,10 @@ defmodule MWTClientWeb.Layouts do
       :if={@notices != []}
       id="notices"
       aria-live="polite"
-      class="pointer-events-none fixed bottom-0 left-0 z-50 flex max-h-[calc(100vh-2.25rem)] w-[25.5rem] max-w-full flex-col gap-2 overflow-y-auto p-3"
+      class={[
+        "pointer-events-none fixed bottom-0 z-50 flex max-h-[calc(100vh-2.25rem)] w-[25.5rem] max-w-full flex-col gap-2 overflow-y-auto p-3",
+        if(@beside_sidebar, do: "left-56", else: "left-0")
+      ]}
     >
       <.notice :for={notice <- @notices} notice={notice} />
     </div>

@@ -94,7 +94,7 @@ defmodule MWTClientWeb.CoreComponents do
   """
   attr :rest, :global, include: ~w(href navigate patch method download name value disabled type)
   attr :class, :any, default: nil
-  attr :variant, :string, default: "secondary", values: ~w(primary secondary ghost danger)
+  attr :variant, :string, default: "secondary", values: ~w(primary secondary ghost danger agent)
   slot :inner_block, required: true
 
   def button(%{rest: rest} = assigns) do
@@ -102,7 +102,9 @@ defmodule MWTClientWeb.CoreComponents do
       "primary" => "bg-accent text-deep font-semibold hover:brightness-110 active:brightness-95",
       "secondary" => "border border-line bg-panel text-ink hover:border-line hover:bg-hover",
       "ghost" => "text-muted hover:bg-hover hover:text-ink",
-      "danger" => "border border-bad/40 bg-bad-soft/40 text-bad hover:bg-bad-soft"
+      "danger" => "border border-bad/40 bg-bad-soft/40 text-bad hover:bg-bad-soft",
+      # Answering what an agent asked or proposed: the sandbox's violet.
+      "agent" => "bg-violet text-deep font-semibold hover:brightness-110 active:brightness-95"
     }
 
     assigns =

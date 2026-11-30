@@ -329,7 +329,7 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
       <div class="min-w-0 flex-1">
         <p class="flex items-center gap-1.5">
           <.link
-            navigate={Resource.path(@resource)}
+            patch={Resource.path(@resource)}
             id={"resource-link-#{@dom}"}
             class="truncate text-[13px] font-semibold text-ink transition-colors hover:text-accent"
           >
@@ -412,7 +412,8 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
       assign(assigns,
         found: found,
         name: found && Resource.name(resource, assigns.credentials, assigns.networks),
-        over_grants: Enum.sort_by(over, &{not Grant.on?(&1, assigns.now), &1.name}),
+        # By name only: switching one on or off doesn't move the rows.
+        over_grants: Enum.sort_by(over, & &1.name),
         usage: usage(over, assigns.now),
         dom: resource && dom_id(resource),
         built_in?: built_in?(found)
@@ -512,7 +513,7 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <.button
             id="resource-accept"
-            variant="primary"
+            variant="agent"
             phx-click="accept_resource"
             phx-value-kind={elem(@resource, 0)}
             phx-value-id={elem(@resource, 1)}
@@ -522,8 +523,7 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
           </.button>
           <.button
             id="resource-decline"
-            variant="danger"
-            phx-click="decline_resource"
+            phx-click="confirm_decline_resource"
             phx-value-kind={elem(@resource, 0)}
             phx-value-id={elem(@resource, 1)}
           >
@@ -696,7 +696,7 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
             </dl>
             <.link
               :if={match?(%Credential{}, @found) or match?(%Network{}, @found)}
-              navigate={try_path(@resource)}
+              patch={try_path(@resource)}
               id="resource-try"
               class="mt-3 inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline"
             >
@@ -1023,6 +1023,7 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
     ~H"""
     <div
       id="resource-dialog"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -1030,7 +1031,13 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
       phx-window-keydown="close_resource_form"
       phx-key="Escape"
     >
-      <div class="absolute inset-0 bg-black/50" phx-click="close_resource_form"></div>
+      <%!-- Once its form shows, a click beside the dialog doesn't throw
+           away what was typed: × and Cancel close it. --%>
+      <div
+        class="absolute inset-0 bg-black/50"
+        phx-click={@step == :pick && "close_resource_form"}
+      >
+      </div>
       <div class="relative flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/30 dark:shadow-black/60">
         <header class="flex items-start gap-3 border-b border-line-soft px-5 py-4">
           <div class="min-w-0 flex-1">

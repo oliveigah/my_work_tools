@@ -23,6 +23,7 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
     ~H"""
     <div
       id="create-dialog"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -46,7 +47,10 @@ defmodule MWTClientWeb.SandboxLive.Dialogs do
             A fresh root filesystem from
             <span class="font-mono text-ink">{@image.tag}</span><span :if={
               @mode == :recreate and not is_nil(@running_tag) and @running_tag != @target_tag
-            }> (it runs {@running_tag} now)</span>. Your shared folders and the VM's memory stay; choose what happens to the rest.
+            }> (it runs {@running_tag} now)</span>.<span :if={
+              @mode == :recreate and @vm.status == :running
+            }> It stops first: every agent and program running in it ends.</span>
+            Your shared folders and the VM's memory stay; choose what happens to the rest.
           </p>
         </div>
 

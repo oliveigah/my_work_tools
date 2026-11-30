@@ -200,6 +200,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
           type="text"
           name="q"
           id="activity-search"
+          aria-label="Search the activity log"
           value={@filters.q}
           placeholder="Host, path or words"
           phx-debounce="150"
@@ -220,6 +221,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       <select
         name="grant"
         id="activity-grant"
+        aria-label="Grant"
         class="rounded-md border border-line bg-deep px-2 py-1.5 text-xs text-ink outline-none focus:border-accent/60"
       >
         <option value="" selected={@filters.grant == ""}>Any grant</option>
@@ -230,6 +232,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       <select
         name="thread"
         id="activity-thread"
+        aria-label="Agent thread"
         class="max-w-56 rounded-md border border-line bg-deep px-2 py-1.5 text-xs text-ink outline-none focus:border-accent/60"
       >
         <option value="" selected={@filters.thread == ""}>Any thread</option>
@@ -247,6 +250,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       <select
         name="decided"
         id="activity-decided"
+        aria-label="Decided by"
         class="rounded-md border border-line bg-deep px-2 py-1.5 text-xs text-ink outline-none focus:border-accent/60"
       >
         <option
@@ -260,6 +264,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       <select
         name="window"
         id="activity-window"
+        aria-label="Time window"
         class="rounded-md border border-line bg-deep px-2 py-1.5 text-xs text-ink outline-none focus:border-accent/60"
       >
         <option
@@ -721,6 +726,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
     ~H"""
     <div
       id="activity-reading"
+      phx-hook="Modal"
       class="fixed inset-0 z-50 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
@@ -932,19 +938,24 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       phx-click="reading_put"
       phx-value-host={@host}
       phx-value-read={to_string(@state == :unread)}
+      aria-pressed={to_string(@state == :read)}
+      aria-label={"MWT reads #{@host}"}
       title={
         if(@state == :read,
           do: "MWT reads #{@host}: pass it through unread from now on",
           else: "MWT passes #{@host} through unread: read it from now on"
         )
       }
-      class={[
-        "shrink-0 cursor-pointer rounded px-1 text-[9px] font-semibold uppercase tracking-wide transition-colors",
-        if(@state == :read,
-          do: "bg-deep text-muted hover:bg-warn-soft/60 hover:text-warn-strong",
-          else: "bg-warn-soft/60 text-warn-strong hover:bg-deep hover:text-muted"
-        )
-      ]}
+      class={
+        [
+          # A border says it is a switch, unlike a token's "read", which only says.
+          "shrink-0 cursor-pointer rounded border border-line px-1 text-[9px] font-semibold uppercase tracking-wide transition-colors",
+          if(@state == :read,
+            do: "bg-deep text-muted hover:bg-warn-soft/60 hover:text-warn-strong",
+            else: "bg-warn-soft/60 text-warn-strong hover:bg-deep hover:text-muted"
+          )
+        ]
+      }
     >
       {if @state == :read, do: "read", else: "not read"}
     </button>
@@ -1500,7 +1511,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       <dd :if={@decision[:grant]} class="flex flex-wrap items-center gap-x-2">
         <.link
           :if={@grant_name}
-          navigate={"/tools/sandbox/grants/#{@decision[:grant]}"}
+          patch={"/tools/sandbox/grants/#{@decision[:grant]}"}
           id={"event-audit-grant-#{@event.id}"}
           class="font-medium text-accent hover:underline"
         >
@@ -1509,7 +1520,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
         <span :if={is_nil(@grant_name)} class="text-faint">{@decision[:grant]}, removed since</span>
         <.link
           :if={@changed?}
-          navigate={"/tools/sandbox/activity?group=changes&grant=#{@decision[:grant]}"}
+          patch={"/tools/sandbox/activity?group=changes&grant=#{@decision[:grant]}"}
           id={"event-audit-changed-#{@event.id}"}
           class="text-warn-strong hover:underline"
         >
@@ -1519,7 +1530,7 @@ defmodule MWTClientWeb.SandboxLive.Activity do
       <dt :if={@decision[:card]} class="text-faint">Card</dt>
       <dd :if={@decision[:card]}>
         <.link
-          navigate={"/tools/sandbox/approvals?card=#{@decision[:card]}"}
+          patch={"/tools/sandbox/approvals?card=#{@decision[:card]}"}
           id={"event-audit-card-#{@event.id}"}
           class="font-medium text-accent hover:underline"
         >

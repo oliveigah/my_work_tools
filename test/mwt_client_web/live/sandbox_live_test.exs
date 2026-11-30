@@ -672,6 +672,13 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(view, "#grant-row-#{grant.id} #grant-over-#{grant.id}", "GitHub")
     assert has_element?(view, "#grant-switch-#{grant.id}[aria-checked=true]")
     view |> element("#grant-switch-#{grant.id}") |> render_click()
+    # Off, it stays where it was until the filters change: the next row
+    # doesn't slide under the pointer.
+    assert has_element?(view, "#grants-rows #grant-row-#{grant.id}")
+    assert has_element?(view, "#grant-switch-#{grant.id}[aria-checked=false]")
+
+    view |> form("#grant-filters", %{status: "off"}) |> render_change()
+    view |> form("#grant-filters", %{status: "on"}) |> render_change()
     refute has_element?(view, "#grant-row-#{grant.id}")
 
     view |> form("#grant-filters", %{status: "all"}) |> render_change()
@@ -1296,7 +1303,7 @@ defmodule MWTClientWeb.SandboxLiveTest do
     assert has_element?(page, "#detail-proposed", "Proposed by claude")
     assert has_element?(page, "#detail-proposed-review", "To review")
     refute has_element?(page, "#detail-switch-issue")
-    assert has_element?(page, "#grant-accept-enable", "Accept and enable for 30 min")
+    assert has_element?(page, "#grant-accept-enable", "Accept and turn on for 30 min")
 
     # Changed as you like in its settings before you accept it: still to
     # review.
@@ -1481,8 +1488,12 @@ defmodule MWTClientWeb.SandboxLiveTest do
 
     {:ok, resource, _html} = live(conn, ~p"/tools/sandbox/resources/network/staging")
 
-    {:error, {:live_redirect, %{to: "/tools/sandbox/grants?tab=resources"}}} =
-      resource |> element("#resource-decline") |> render_click()
+    # Asked first, as removing a proposed grant is.
+    resource |> element("#resource-decline") |> render_click()
+    assert has_element?(resource, "#sandbox-confirm", "Decline Staging?")
+    resource |> element("#sandbox-confirm-accept") |> render_click()
+    assert_patch(resource, ~p"/tools/sandbox/grants?tab=resources")
+    assert has_element?(resource, "#notices", "Declined Staging")
 
     assert added(username) == []
     refute Enum.any?(Sandbox.snapshot(username).networks, &(&1.id == "staging"))
