@@ -96,6 +96,9 @@ COPY rel ./rel
 COPY Makefile ./
 COPY c_src ./c_src
 COPY lib ./lib
+# The OptMem commit MWT ships, read when lib compiles
+# (MWTClient.Sandbox.Memory).
+COPY scripts/optmem.pin ./scripts/
 COPY assets ./assets
 COPY priv ./priv
 COPY --from=microsandbox-build /out/microsandbox ./priv/microsandbox
@@ -200,6 +203,8 @@ COPY rel ./rel
 COPY Makefile ./
 COPY c_src ./c_src
 COPY lib ./lib
+# The OptMem pin lib compiles in (see the deb stage).
+COPY scripts/optmem.pin ./scripts/
 COPY assets ./assets
 COPY priv ./priv
 COPY --from=microsandbox-build /out/microsandbox ./priv/microsandbox
