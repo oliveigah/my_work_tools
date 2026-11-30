@@ -5,6 +5,8 @@ defmodule MWTClient.StorageTest do
 
   alias Exqlite.Sqlite3
   alias MWTClient.Accounts
+  alias MWTClient.LogFile
+  alias MWTClient.LogFile.Redact
   alias MWTClient.Storage
   alias MWTClient.Storage.Database
   alias MWTClient.Vault
@@ -100,6 +102,49 @@ defmodule MWTClient.StorageTest do
     assert Vault.open(key, Base.decode64!(sealed)) == {:ok, data_key}
     refute File.read!(vault_json(username)) =~ Base.encode64(data_key)
     refute File.read!(vault_json(username)) =~ Base.encode16(data_key, case: :lower)
+  end
+
+  test "an unlocked vault's keys are redacted in logs and crash reasons until lock" do
+    %{username: username, key: key} = unlocked_identity()
+    {:ok, data_key, _storage} = Accounts.data_key(username, key)
+    :ok = Store.open(username, key)
+
+    secrets = [
+      {"vault password key", Base.encode64(key)},
+      {"vault master key", Base.encode16(data_key, case: :lower)},
+      {"library database key", Database.secret(Storage.database_key(data_key, :library))},
+      {"journal database key", Base.url_encode64(Storage.database_key(data_key, :journal))}
+    ]
+
+    for {name, value} <- secrets do
+      assert LogFile.redact_known("key=#{value}") =~ "#secret<#{name}>"
+
+      reason = {:error, String.duplicate("x", 370) <> value}
+      assert Redact.words(reason) =~ "#secret<#{name}>"
+    end
+
+    :ok = Store.close(username)
+
+    for {_name, value} <- secrets do
+      assert LogFile.redact_known(value) == value
+    end
+  end
+
+  test "a failed unlock forgets the keys registered during startup" do
+    %{username: username, key: key} = unlocked_identity()
+    {:ok, data_key, _storage} = Accounts.data_key(username, key)
+    :ok = Store.close(username)
+
+    meta = put_in(read_vault(username), ["storage", "cipher"], "unsupported")
+    File.write!(vault_json(username), Jason.encode!(meta))
+
+    assert {:error, _reason} = Store.open(username, key)
+    refute Store.open?(username)
+
+    for secret <- [key, data_key, Storage.database_key(data_key, :library)] do
+      hex = Base.encode16(secret)
+      assert LogFile.redact_known(hex) == hex
+    end
   end
 
   test "an identity from before gets a data key at its first unlock and keeps the rest" do

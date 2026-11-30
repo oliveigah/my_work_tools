@@ -16,7 +16,11 @@ defmodule MWTClient.Vault.Store do
   identity unlocking or locking never waits for another's.
   """
 
+  require Logger
+
   alias MWTClient.Accounts
+  alias MWTClient.LogFile
+  alias MWTClient.LogFile.Redact
 
   @registry MWTClient.Vault.Registry
   @supervisor MWTClient.Vault.Supervisors
@@ -67,6 +71,14 @@ defmodule MWTClient.Vault.Store do
   """
   @spec open(String.t(), MWTClient.Vault.key()) :: :ok | {:error, term()}
   def open(username, key) do
+    with_identity(username, fn ->
+      if open?(username), do: :ok, else: open_stores(username, key)
+    end)
+  end
+
+  defp open_stores(username, key) do
+    redact_keys(username, :password, [{"vault password key", key}])
+
     @stores
     |> Enum.reverse()
     |> Enum.reduce_while(:ok, fn store, :ok ->
@@ -83,8 +95,9 @@ defmodule MWTClient.Vault.Store do
       :ok ->
         :ok
 
-      error ->
-        close(username)
+      {:error, reason} = error ->
+        Logger.error("unlocking failed: #{Redact.words(reason)}", user: username, system: :auth)
+        close_stores(username)
         error
     end
   end
@@ -92,12 +105,43 @@ defmodule MWTClient.Vault.Store do
   @doc "Tears an identity's stores down, taking the key and the plaintext with them."
   @spec close(String.t()) :: :ok
   def close(username) do
+    with_identity(username, fn -> close_stores(username) end)
+  end
+
+  defp close_stores(username) do
     Enum.each(@stores, fn store ->
       case whereis(store, username) do
         nil -> :ok
         pid -> DynamicSupervisor.terminate_child(supervisor(username), pid)
       end
     end)
+
+    redact_keys(username, :storage, [])
+    redact_keys(username, :password, [])
+  end
+
+  @doc false
+  def redact_keys(username, scope, keys) do
+    entries =
+      for {name, key} <- keys do
+        {name,
+         [
+           key,
+           inspect(key, binaries: :as_binaries),
+           Base.encode16(key, case: :lower),
+           Base.encode16(key, case: :upper),
+           Base.encode64(key),
+           Base.encode64(key, padding: false),
+           Base.url_encode64(key),
+           Base.url_encode64(key, padding: false)
+         ]}
+      end
+
+    LogFile.known({__MODULE__, Accounts.id(username), scope}, entries)
+  end
+
+  defp with_identity(username, run) do
+    :global.trans({{__MODULE__, Accounts.id(username)}, self()}, run)
   end
 
   @doc """

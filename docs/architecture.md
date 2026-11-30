@@ -122,7 +122,10 @@ unlocks and after everyone locks, and it can't be encrypted.
   sandbox holds (credentials, what grants mint, what MWT signs) is
   published as it changes, in the forms services quote it in, and the
   log's formatter writes `#secret<its name>` in its place in every line,
-  the console's too. Content travels between processes sealed
+  the console's too. Vault keys are registered as the identity unlocks
+  and forgotten after its stores stop. The packaged release disables
+  Erlang's raw crash dumps because they bypass log redaction.
+  Content travels between processes sealed
   (`MWTClient.Sealed`), so a crash prints which request it was, not what
   it carried.
 - **Its settings are the app's** (Storage, in Preferences): how much it

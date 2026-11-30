@@ -12,7 +12,6 @@ defmodule MWTClientWeb.SessionController do
 
   alias MWTClient.Accounts
   alias MWTClient.Preferences
-  alias MWTClient.LogFile.Redact
   alias MWTClient.Vault.Store
   alias MWTClientWeb.Session
   alias MWTClientWeb.UserAuth
@@ -40,13 +39,7 @@ defmodule MWTClientWeb.SessionController do
             |> put_session(UserAuth.session_key(), Session.create(profile.username))
             |> redirect(to: ~p"/tools")
 
-          {:error, reason} ->
-            # The reason may hold what a store was started with: its key.
-            Logger.error("unlocking failed: #{Redact.words(reason)}",
-              user: profile.username,
-              system: :auth
-            )
-
+          {:error, _reason} ->
             redirect(conn, to: ~p"/?#{[username: username, error: "storage_unavailable"]}")
         end
 

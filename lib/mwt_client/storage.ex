@@ -90,10 +90,16 @@ defmodule MWTClient.Storage do
 
     case Accounts.data_key(username, Keyword.fetch!(opts, :key)) do
       {:ok, data_key, storage} ->
+        keys = for name <- Database.names(), do: {name, database_key(data_key, name)}
+
+        Store.redact_keys(username, :storage, [
+          {"vault master key", data_key}
+          | for({name, key} <- keys, do: {"#{name} database key", key})
+        ])
+
         databases =
-          for name <- Database.names() do
-            {Database,
-             username: username, name: name, key: database_key(data_key, name), storage: storage}
+          for {name, key} <- keys do
+            {Database, username: username, name: name, key: key, storage: storage}
           end
 
         # Started after the databases, and so stopped before them: the

@@ -131,6 +131,7 @@ defmodule MWTClient.VaultHelpers do
       fun.()
     after
       DynamicSupervisor.terminate_child(supervisor, pid)
+      Store.redact_keys(username, :storage, [])
     end
   end
 

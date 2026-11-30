@@ -11,7 +11,7 @@ defmodule MWTClient.ReleaseTest do
 
   # `bin/mwt_client` sources the rendered `env.sh` before it fills in its
   # defaults, so what it exports is what the release starts with.
-  test "the release starts with distribution off, whatever the environment asks for" do
+  test "the release disables distribution and raw crash dumps" do
     template = Path.join(@root, "rel/env.sh.eex")
     script = EEx.eval_file(template, assigns: %{release: %{name: :mwt_client}})
 
@@ -20,9 +20,11 @@ defmodule MWTClient.ReleaseTest do
     on_exit(fn -> MWTClient.TestFolders.remove!(dir) end)
     File.write!(Path.join(dir, "env.sh"), script)
 
-    assert {"none\n", 0} =
-             System.cmd("sh", ["-c", ~s(. "$1"/env.sh; echo "$RELEASE_DISTRIBUTION"), "sh", dir],
-               env: [{"RELEASE_DISTRIBUTION", "sname"}]
+    command = ~s(. "$1"/env.sh; echo "$RELEASE_DISTRIBUTION $ERL_CRASH_DUMP_SECONDS")
+
+    assert {"none 0\n", 0} =
+             System.cmd("sh", ["-c", command, "sh", dir],
+               env: [{"RELEASE_DISTRIBUTION", "sname"}, {"ERL_CRASH_DUMP_SECONDS", "-1"}]
              )
   end
 

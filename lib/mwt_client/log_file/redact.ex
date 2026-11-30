@@ -17,6 +17,7 @@ defmodule MWTClient.LogFile.Redact do
   data is a `Logger` call's own, which keeps secrets out itself.
   """
 
+  alias MWTClient.LogFile
   alias MWTClient.LogFile.Hidden
 
   @translator Logger.Translator
@@ -332,10 +333,14 @@ defmodule MWTClient.LogFile.Redact do
 
   # Text as it is, cut past `@text` bytes; bytes that aren't text, hidden.
   defp text(binary) do
-    cond do
-      not String.printable?(binary) -> hidden(byte_size(binary), "bytes")
-      byte_size(binary) <= @text -> binary
-      true -> String.slice(binary, 0, @text) <> "… (#{byte_size(binary)} bytes)"
+    if String.printable?(binary) do
+      text = LogFile.redact_known(binary)
+
+      if byte_size(text) <= @text,
+        do: text,
+        else: String.slice(text, 0, @text) <> "… (#{byte_size(text)} bytes)"
+    else
+      hidden(byte_size(binary), "bytes")
     end
   end
 
