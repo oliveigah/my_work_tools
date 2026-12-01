@@ -28,7 +28,7 @@ defmodule MWTClient.Sandbox.Server.Grants do
     Shown
   }
 
-  alias MWTClient.Sandbox.Server.{Approvals, Firewall, HostRuns, State}
+  alias MWTClient.Sandbox.Server.{Approvals, Firewall, HostRuns, ShareSync, State}
 
   @doc """
   Adds an allowance to an on grant, and lets through every use waiting on
@@ -184,6 +184,9 @@ defmodule MWTClient.Sandbox.Server.Grants do
   """
   def delete(state, %Grant{id: id} = grant, summary) do
     gone = [id]
+
+    # A change an agent proposed to it goes with it.
+    state = MWTClient.Sandbox.Server.Edits.drop(state, {:grant, id})
 
     # One still to review: the agent waiting on it hears you declined it.
     state =
@@ -402,6 +405,48 @@ defmodule MWTClient.Sandbox.Server.Grants do
     end)
     |> Map.update(:made, %{}, &MWTClient.Sandbox.Made.drop_grant(&1, id))
   end
+
+  @doc """
+  `grant` changed from its form's fields `attrs` (`edit_grant/4`), saved
+  with what an edit changes beyond it (`edited/3`). `summary` is what the
+  log says, when not that you edited it. `{:ok, state, updated}`, as kept,
+  or `{:error, reason}`: `:built_in`, or the form's errors by field.
+  """
+  def update(state, %Grant{id: id} = grant, attrs, summary \\ nil) do
+    with {:ok, updated} <-
+           edit_grant(grant, attrs, state.grants, Map.get(state, :credentials, [])) do
+      updated = pinned(state, updated)
+
+      state =
+        state
+        |> State.replace_grant(updated)
+        |> put_credential_of(updated)
+        |> put_network_of(updated)
+        |> State.log(%{
+          outcome: :grant,
+          summary: summary || "#{grant.name} edited",
+          grant_id: id,
+          details: Grant.changes(grant, updated)
+        })
+        # What was minted the old way, and the cards asked under the old
+        # definition, don't outlive the edit.
+        |> edited(grant, updated)
+        |> State.write_inbox()
+        |> State.changed()
+
+      {:ok, state, Enum.find(state.grants, &(&1.id == id))}
+    end
+  end
+
+  @doc """
+  A saved command, pinned as you save it: the files it runs, as they are
+  now (`MWTClient.Sandbox.Pins`). A run that finds one changed asks.
+  """
+  def pinned(state, %Grant{kind: :command, script: script, dir: dir} = grant)
+      when is_binary(script) and is_binary(dir),
+      do: %{grant | pins: MWTClient.Sandbox.Pins.of(script, dir, ShareSync.root(state))}
+
+  def pinned(_state, grant), do: grant
 
   @doc """
   What an edit from its form changes beyond the grant itself (`edit_grant/3`

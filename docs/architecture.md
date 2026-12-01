@@ -434,7 +434,10 @@ is an adapter shipped with MWT (`Sandbox.Adapter`), never a plugin.
 - **Agents propose, you decide.** When no grant fits, an agent proposes a
   resource or a grant (`mwt propose`). It lands off and tagged, never
   with a value, an approval mode or a start setting, and is accepted
-  only as its page showed it.
+  only as its page showed it. A change to what you have
+  (`mwt propose KIND --edit NAME`) waits apart from it, shown field by
+  field on its page, and applies only as you accept it, checked and
+  saved as your own edit from its form would be.
 
 ### Host commands
 

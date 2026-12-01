@@ -311,6 +311,26 @@ defmodule MWTClient.Sandbox do
     do: Server.call(username, {:review_resource, resource, revision})
 
   @doc """
+  Accepts the change an agent proposed to `target` (`{:grant, id}`,
+  `{:credential, id}` or `{:network, id}`), on its page, as it showed
+  `revision`: saved as your own edit from its form would be, which
+  answers the agent waiting on it. One the agent proposed again since is
+  `{:error, :changed}`, not accepted; one that no longer fits what it
+  changes, `{:error, {:proposal, message}}`.
+  """
+  @spec accept_edit(username(), MWTClient.Sandbox.Edit.target(), String.t() | nil) ::
+          {:ok, struct()} | {:error, :not_found | :changed | :built_in | {:proposal, String.t()}}
+  def accept_edit(username, target, revision),
+    do: Server.call(username, {:accept_edit, target, revision})
+
+  @doc """
+  Declines the change an agent proposed to `target`: dropped, and what it
+  would change stays as it is. The agent waiting on it hears so.
+  """
+  @spec decline_edit(username(), MWTClient.Sandbox.Edit.target()) :: :ok | {:error, :not_found}
+  def decline_edit(username, target), do: Server.call(username, {:decline_edit, target})
+
+  @doc """
   Gives a grant that is on a new duration, counted from now: `minutes`, or
   `:until_off`. It stays on.
   """

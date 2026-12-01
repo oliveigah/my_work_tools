@@ -1771,7 +1771,8 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
     assigns =
       assign(assigns,
         durations: durations,
-        form: to_form(%{"id" => approval.id}, as: :ask)
+        form: to_form(%{"id" => approval.id}, as: :ask),
+        edit?: Approval.edit?(approval)
       )
 
     ~H"""
@@ -1798,6 +1799,8 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
       </:meta>
       <:title>
         <%= cond do %>
+          <% @edit? -> %>
+            {@approval.title}, proposed by {@approval.agent}
           <% @approval.resource -> %>
             Review the {elem(@approval.resource, 0)} “{String.replace_prefix(
               @approval.title,
@@ -1836,7 +1839,7 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
           </dd>
         </dl>
         <p
-          :if={@approval.resource}
+          :if={@approval.resource && not @edit?}
           id={"approval-resource-#{@approval.id}"}
           class="text-xs leading-5 text-ink"
         >
@@ -1855,6 +1858,24 @@ defmodule MWTClientWeb.SandboxLive.Approvals do
 
       <:footer>
         <%= cond do %>
+          <% @edit? -> %>
+            <.link
+              patch={
+                if(@approval.resource,
+                  do: MWTClient.Sandbox.Resource.path(@approval.resource),
+                  else: ~p"/tools/sandbox/grants/#{@approval.grant_id}"
+                )
+              }
+              id={"review-ask-#{@approval.id}"}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-violet px-3 py-1.5 text-xs font-semibold text-deep transition-all hover:brightness-110 active:brightness-95"
+            >
+              <.icon name="hero-eye-micro" class="size-3.5" /> Review on its page
+            </.link>
+            <span id={"review-note-#{@approval.id}"} class="text-[11px] leading-4 text-muted">
+              Nothing of it applies until you accept it there. Declining drops it; what it changes stays as it is.
+            </span>
+            <div class="flex-1"></div>
+            <.decline_button approval={@approval} />
           <% @approval.resource -> %>
             <.link
               patch={MWTClient.Sandbox.Resource.path(@approval.resource)}

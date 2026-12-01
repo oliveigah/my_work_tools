@@ -124,7 +124,9 @@ makes it easy to work with.
   to read, adjust, and accept or decline; values, whether each use asks and
   how a grant starts stay mine. Proposals are
   narrow, one job each, so they're quick to judge, and my grants grow from
-  the tasks that needed them.
+  the tasks that needed them. An agent can also propose a change to one I
+  have: it waits beside it, shown field by field, and applies only once I
+  accept it.
 - **Agents know their way around.** Every agent is told how the VM works:
   where to work, how to ask, how to hand off, which grant a failed
   connection needs. No explaining the sandbox to each thread.

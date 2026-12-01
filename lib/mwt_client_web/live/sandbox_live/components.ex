@@ -1454,4 +1454,207 @@ defmodule MWTClientWeb.SandboxLive.Components do
       _other -> nil
     end
   end
+
+  @doc """
+  A change an agent proposed to what you have, as its page shows it
+  (`MWTClient.Sandbox.Edit`): who and why, each field it changes, now
+  and as proposed, and accepting or declining it. Nothing of it applies
+  before you accept it.
+  """
+  attr :view, :map,
+    required: true,
+    doc: "the change, as `MWTClient.Sandbox.Server.Edits.views/1` gives it"
+
+  attr :what, :string,
+    required: true,
+    doc: "what it changes, in a word: grant, credential, network…"
+
+  attr :live, :string,
+    default: nil,
+    doc: "what accepting changes at once, when the thing is in use"
+
+  attr :unsaved, :boolean,
+    default: false,
+    doc: "whether its settings have changes you haven't saved"
+
+  attr :now, DateTime, required: true
+
+  def edit_review(assigns) do
+    edit = assigns.view.edit
+    {kind, id} = edit.target
+
+    assigns =
+      assign(assigns,
+        edit: edit,
+        proposal: edit.proposal,
+        kind: kind,
+        id: id
+      )
+
+    ~H"""
+    <section
+      id="edit-review"
+      class="mb-5 overflow-hidden rounded-xl border border-violet/40 bg-panel shadow-sm"
+    >
+      <div class="flex flex-wrap items-start gap-3 bg-violet/5 px-4 py-3.5">
+        <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-violet/15 text-violet-strong">
+          <.icon name="hero-pencil-square" class="size-5" />
+        </span>
+        <div class="min-w-0 flex-1 basis-80">
+          <h2 class="text-[14px] font-semibold text-ink">
+            {@proposal.agent} proposes changes to this {@what}
+            <span :if={@proposal.at} class="text-[11px] font-normal text-muted">
+              · <.clock id="edit-review-since" since={@proposal.at} now={@now} />
+            </span>
+          </h2>
+          <p
+            :if={@proposal.thread && @proposal.thread[:title]}
+            id="edit-review-thread"
+            class="mt-0.5 truncate text-[11px] text-muted"
+            title={@proposal.thread[:title]}
+          >
+            From the thread “{@proposal.thread[:title]}”{if @proposal.thread[:folder],
+              do: " in #{@proposal.thread[:folder]}"}
+          </p>
+          <p
+            :if={@proposal.reason != ""}
+            id="edit-review-reason"
+            class="mt-2 break-words rounded-lg border border-line-soft bg-deep/50 px-3 py-2 text-xs leading-5 text-ink"
+          >
+            {@proposal.reason}
+          </p>
+          <p class="mt-2 text-[11px] leading-4 text-muted">
+            The agent's words, and what they change below. Nothing of it applies until you accept it: the {@what} works as it is meanwhile. You can edit it yourself once you accept or decline.
+          </p>
+          <p
+            :if={@live}
+            id="edit-review-live"
+            class="mt-1.5 flex items-start gap-1.5 text-[11px] leading-4 text-warn-strong"
+          >
+            <.icon name="hero-bolt-micro" class="mt-px size-3.5 shrink-0" />
+            <span>{@live}</span>
+          </p>
+          <ul :if={@view.hints != []} id="edit-review-hints" class="mt-1.5 space-y-1">
+            <li
+              :for={hint <- @view.hints}
+              class="flex items-start gap-1.5 text-[11px] leading-4 text-warn-strong"
+            >
+              <.icon name="hero-exclamation-triangle-micro" class="mt-px size-3.5 shrink-0" />
+              <span>{hint}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <dl id="edit-review-changes" class="divide-y divide-line-soft border-t border-line-soft">
+        <div
+          :for={change <- @view.changes}
+          id={"edit-change-#{change.field}"}
+          class="grid gap-x-4 gap-y-1.5 px-4 py-3 sm:grid-cols-[11rem_minmax(0,1fr)]"
+        >
+          <dt class="pt-0.5 text-[11px] font-medium text-muted">{change.label}</dt>
+          <dd class="min-w-0">
+            <.edit_diff change={change} />
+          </dd>
+        </div>
+      </dl>
+
+      <p
+        :if={@view.error}
+        id="edit-review-error"
+        class="flex items-start gap-1.5 border-t border-line-soft bg-bad-soft/30 px-4 py-2.5 text-xs leading-5 text-bad"
+      >
+        <.icon name="hero-exclamation-circle-micro" class="mt-0.5 size-3.5 shrink-0" />
+        <span>{@view.error} Decline it, and the agent can propose it again.</span>
+      </p>
+
+      <div class="flex flex-wrap items-center gap-2 border-t border-violet/25 px-4 py-3">
+        <.button
+          id="edit-accept"
+          variant="agent"
+          phx-click="accept_edit"
+          phx-value-kind={@kind}
+          phx-value-id={@id}
+          phx-value-revision={Map.get(@proposal, :revision)}
+          disabled={@view.error != nil or @unsaved}
+        >
+          <.icon name="hero-check-micro" class="size-3.5" /> Accept changes
+        </.button>
+        <span :if={@unsaved} id="edit-review-unsaved" class="text-[11px] text-warn-strong">
+          Save or cancel your own changes to its settings first.
+        </span>
+        <span class="flex-1"></span>
+        <.button
+          id="edit-decline"
+          phx-click="decline_edit"
+          phx-value-kind={@kind}
+          phx-value-id={@id}
+        >
+          Decline
+        </.button>
+      </div>
+    </section>
+    """
+  end
+
+  attr :change, :map, required: true
+
+  # One field's change: a line before and after, or a list's lines, each
+  # kept, taken out or put in.
+  defp edit_diff(assigns) do
+    assigns =
+      assign(assigns,
+        diff: MWTClient.Sandbox.Edit.diff(assigns.change),
+        code?: MWTClient.Sandbox.Edit.code?(assigns.change.field)
+      )
+
+    ~H"""
+    <%= case @diff do %>
+      <% {:replace, before, now} -> %>
+        <div class="space-y-1 text-xs leading-5">
+          <p class="flex items-start gap-2">
+            <span class="w-16 shrink-0 text-[10px] font-medium uppercase tracking-wide text-faint">
+              Now
+            </span>
+            <span class={[
+              "min-w-0 break-words",
+              @code? && "font-mono text-[11px]",
+              if(before == "",
+                do: "italic text-faint",
+                else: "text-muted line-through decoration-bad/60"
+              )
+            ]}>
+              {if before == "", do: "empty", else: before}
+            </span>
+          </p>
+          <p class="flex items-start gap-2">
+            <span class="w-16 shrink-0 text-[10px] font-medium uppercase tracking-wide text-violet-strong">
+              Proposed
+            </span>
+            <span class={[
+              "min-w-0 break-words",
+              @code? && "font-mono text-[11px]",
+              if(now == "", do: "italic text-faint", else: "font-medium text-ink")
+            ]}>
+              {if now == "", do: "empty", else: now}
+            </span>
+          </p>
+        </div>
+      <% {:lines, lines} -> %>
+        <pre class="max-h-72 overflow-auto overscroll-contain rounded-md border border-line-soft bg-deep/50 py-1 font-mono text-[11px] leading-5"><span
+            :for={{op, line} <- lines}
+            class={[
+              "block whitespace-pre-wrap break-words px-2.5",
+              op == :ins && "bg-ok-soft/50 text-ok-strong",
+              op == :del && "bg-bad-soft/50 text-bad line-through decoration-bad/40",
+              op == :eq && "text-muted"
+            ]}
+          >{diff_mark(op)} {line}</span></pre>
+    <% end %>
+    """
+  end
+
+  defp diff_mark(:ins), do: "+"
+  defp diff_mark(:del), do: "−"
+  defp diff_mark(:eq), do: " "
 end

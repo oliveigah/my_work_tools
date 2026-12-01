@@ -152,6 +152,123 @@ defmodule MWTClient.Sandbox.Proposal do
     do: %{name: credential.name, request_headers: Map.get(credential, :request_headers)}
 
   @doc """
+  What `mwt propose WANTED --edit NAME` changes, of what you have: the
+  credential or network NAME (`credential`, `network`), a grant over a
+  resource (`grant`), a saved command (`machine`, or `commands` as
+  before), or a fixed request over the credential WANTED names. NAME is
+  its id or its name, in any case. `{:ok, thing}`, the grant or resource
+  as it is now, or why it takes no change: none is called that, it is
+  MWT's own, or it is still to review (proposing it again under its name
+  changes it).
+
+      iex> alias MWTClient.Sandbox.{Network, Proposal}
+      iex> staging = %Network{id: "staging", name: "Staging"}
+      iex> Proposal.edit_target("network", "staging", %{networks: [staging]})
+      {:ok, staging}
+      iex> Proposal.edit_target("network", "Prod", %{networks: [staging]})
+      {:error, {:edit_unknown, "network", "Prod"}}
+  """
+  @spec edit_target(String.t(), String.t(), map()) :: {:ok, struct()} | {:error, term()}
+  def edit_target(wanted, name, known) do
+    grants = Map.get(known, :grants, [])
+
+    {among, words} =
+      cond do
+        wanted == "credential" ->
+          {Map.get(known, :credentials, []), "credential"}
+
+        wanted == "network" ->
+          {Map.get(known, :networks, []), "network"}
+
+        wanted == "grant" ->
+          {Enum.reject(grants, &Grant.action?/1), "grant"}
+
+        String.downcase(wanted) in @machine ->
+          {Enum.filter(grants, &(&1.kind == :command)), "saved command"}
+
+        credential = credential(wanted, known) ->
+          {Enum.filter(
+             grants,
+             &(&1.kind == :request and Grant.credential_id(&1) == credential.id)
+           ), "fixed request over #{credential.name}"}
+
+        true ->
+          {nil, nil}
+      end
+
+    found = among && named(among, name)
+
+    cond do
+      is_nil(among) -> {:error, :unknown_grant}
+      is_nil(found) -> {:error, {:edit_unknown, words, name}}
+      is_nil(MWTClient.Sandbox.Edit.thing(found)) -> {:error, {:edit_built_in, found.name}}
+      match?(%{proposal: %{reviewed_at: nil}}, found) -> {:error, {:edit_to_review, found.name}}
+      true -> {:ok, found}
+    end
+  end
+
+  @doc """
+  The form fields an agent's change to a `thing` sets
+  (`mwt propose … --edit NAME`): `--name` and `--for` when given, each of
+  its options given, and `--set`'s over them, each replacing that field
+  whole. What it doesn't give stays as it is. `{:ok, fields}`, or why
+  not: an option or a field `thing` doesn't have, one of yours, or one
+  that is only set as it is made.
+
+      iex> alias MWTClient.Sandbox.Proposal
+      iex> Proposal.edit_fields(:network, %{resolver: "10.8.0.1", destinations: ["db.corp:5432"]})
+      {:ok, %{"resolver" => "10.8.0.1", "destinations" => "db.corp:5432"}}
+      iex> Proposal.edit_fields(:credential, %{mint: "pass show key"})
+      {:ok, %{"mint" => "pass show key", "source" => "minted"}}
+      iex> Proposal.edit_fields(:credential, %{set: %{"prefix" => "gh_"}})
+      {:error, "prefix is set as a credential is made: its placeholder stays as it is."}
+  """
+  @spec edit_fields(FormFields.thing(), map()) :: {:ok, map()} | {:error, String.t()}
+  def edit_fields(thing, ask) do
+    set = Map.new(Map.get(ask, :set) || %{}, fn {key, value} -> {to_string(key), text(value)} end)
+
+    with {:ok, options} <- options(thing, ask),
+         :ok <- FormFields.check(thing, set),
+         :ok <- not_made_only(set) do
+      fields =
+        given(%{"name" => text(ask[:name]), "purpose" => text(ask[:purpose])})
+        |> Map.merge(edit_headers(thing, ask))
+        |> Map.merge(options)
+        |> Map.merge(set)
+        |> derived()
+        |> params_or_schema()
+
+      {:ok, fields}
+    end
+  end
+
+  defp not_made_only(%{"prefix" => _}),
+    do: {:error, "prefix is set as a credential is made: its placeholder stays as it is."}
+
+  defp not_made_only(_set), do: :ok
+
+  # A request action's headers, when the agent gives them: they replace
+  # its own.
+  defp edit_headers(:request_action, ask) do
+    case ask[:headers] |> List.wrap() |> lines() do
+      "" -> %{}
+      headers -> %{"headers" => headers}
+    end
+  end
+
+  defp edit_headers(_thing, _ask), do: %{}
+
+  # A call's parameters are `--param` lines or one JSON Schema, never both:
+  # the one the change gives replaces the other.
+  defp params_or_schema(fields) do
+    case {Map.has_key?(fields, "params"), Map.has_key?(fields, "schema")} do
+      {true, false} -> Map.put(fields, "schema", "")
+      {false, true} -> Map.put(fields, "params", "")
+      _other -> fields
+    end
+  end
+
+  @doc """
   The thing `target` makes (`MWTClient.Sandbox.FormFields`), whose fields
   `--set` may set.
 

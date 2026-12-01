@@ -375,6 +375,15 @@ defmodule MWTClient.Sandbox.Approval do
   @spec use?(t()) :: boolean()
   def use?(%__MODULE__{kind: kind}), do: kind in [:request, :connection, :tool]
 
+  @doc """
+  Whether this is an agent's ask waiting on a change it proposed to what
+  you have (`MWTClient.Sandbox.Edit`): accepted on the page of what it
+  changes, only declined from its card.
+  """
+  @spec edit?(t()) :: boolean()
+  def edit?(%__MODULE__{proposal: %{edit: true}}), do: true
+  def edit?(%__MODULE__{}), do: false
+
   @doc "Whether this is a command still running on the host."
   @spec running?(t()) :: boolean()
   def running?(%__MODULE__{kind: :command, run: %{state: :running}}), do: true
@@ -481,6 +490,9 @@ defmodule MWTClient.Sandbox.Approval do
       {"Waited", waited_words(approval)}
     ])
   end
+
+  defp kind_words(%{kind: :activation, proposal: %{edit: true}}),
+    do: "A change proposed to what you have"
 
   defp kind_words(%{kind: :activation, proposal: %{}}), do: "An action proposed"
   defp kind_words(%{kind: :activation}), do: "A grant to turn on, or access to set up"

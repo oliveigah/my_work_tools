@@ -193,28 +193,14 @@ defmodule MWTClient.Sandbox.Server.Resources do
   A credential changed from its form: its name, words, how its value is
   made and how tools find it. Its id and placeholders stay, so tools that
   hold them go on working; a new value pasted replaces the old. What was
-  minted the old way goes.
+  minted the old way goes. `summary` is what the log says, when not that
+  you edited it.
   """
-  def update_credential(state, id, attrs) do
+  def update_credential(state, id, attrs, summary \\ nil) do
     credentials = Map.get(state, :credentials, [])
 
     with %Credential{} = before <- Enum.find(credentials, &(&1.id == id)) || {:error, :not_found},
-         {:ok, built, value} <- build_credential(attrs, nil, placeholder: before.placeholder) do
-      credential = %{
-        before
-        | name: built.name,
-          purpose: built.purpose,
-          source: built.source,
-          mint_per: built.mint_per,
-          keep_minutes: built.keep_minutes,
-          env: built.env,
-          file_env: built.file_env,
-          git: built.git,
-          presents: keep_login(built.presents, before.presents),
-          adapter: built.adapter,
-          app: built.app
-      }
-
+         {:ok, credential, value} <- edited_credential(before, attrs) do
       credentials = Enum.map(credentials, &if(&1.id == id, do: credential, else: &1))
 
       state =
@@ -223,11 +209,39 @@ defmodule MWTClient.Sandbox.Server.Resources do
         |> Map.update!(:values, &if(value, do: Map.put(&1, id, value), else: &1))
         |> State.change(:grants, &Credential.attach_all(&1.grants, credentials))
         |> then(&if(made_same?(before, credential), do: &1, else: Grants.forget_values(&1, id)))
-        |> State.log(%{outcome: :grant, summary: "#{credential.name} edited, a credential"})
+        |> State.log(%{
+          outcome: :grant,
+          summary: summary || "#{credential.name} edited, a credential"
+        })
         |> State.write_inbox()
         |> State.changed()
 
       {:ok, state, credential}
+    end
+  end
+
+  @doc """
+  `before` as its form's fields `attrs` change it, checked as an edit from
+  its page is: `{:ok, credential, value}`, the value pasted, if any, or
+  `{:error, errors}` by field. Nothing is saved.
+  """
+  def edited_credential(%Credential{} = before, attrs) do
+    with {:ok, built, value} <- build_credential(attrs, nil, placeholder: before.placeholder) do
+      {:ok,
+       %{
+         before
+         | name: built.name,
+           purpose: built.purpose,
+           source: built.source,
+           mint_per: built.mint_per,
+           keep_minutes: built.keep_minutes,
+           env: built.env,
+           file_env: built.file_env,
+           git: built.git,
+           presents: keep_login(built.presents, before.presents),
+           adapter: built.adapter,
+           app: built.app
+       }, value}
     end
   end
 
@@ -289,31 +303,42 @@ defmodule MWTClient.Sandbox.Server.Resources do
 
   @doc """
   A network changed from its form; the Internet's are MWT's. Every grant
-  over it takes its fields again.
+  over it takes its fields again. `summary` is what the log says, when not
+  that you edited it.
   """
-  def update_network(state, id, attrs) do
+  def update_network(state, id, attrs, summary \\ nil) do
     networks = Map.get(state, :networks, [])
 
     case Enum.find(networks, &(&1.id == id)) do
       nil ->
         {:error, :not_found}
 
-      %Network{internet: true} ->
-        {:error, :built_in}
-
       before ->
-        with {:ok, built} <- build_network(attrs) do
-          network = %{
-            before
-            | name: built.name,
-              purpose: built.purpose,
-              destinations: built.destinations,
-              resolver: built.resolver,
-              anchor: built.anchor
-          }
-
-          {:ok, put_network(state, network, "#{network.name} edited, a network"), network}
+        with {:ok, network} <- edited_network(before, attrs) do
+          {:ok, put_network(state, network, summary || "#{network.name} edited, a network"),
+           network}
         end
+    end
+  end
+
+  @doc """
+  `before` as its form's fields `attrs` change it, checked as an edit from
+  its page is: `{:ok, network}`, or `{:error, :built_in}` for the
+  Internet, or `{:error, errors}` by field. Nothing is saved.
+  """
+  def edited_network(%Network{internet: true}, _attrs), do: {:error, :built_in}
+
+  def edited_network(%Network{} = before, attrs) do
+    with {:ok, built} <- build_network(attrs) do
+      {:ok,
+       %{
+         before
+         | name: built.name,
+           purpose: built.purpose,
+           destinations: built.destinations,
+           resolver: built.resolver,
+           anchor: built.anchor
+       }}
     end
   end
 
@@ -439,6 +464,9 @@ defmodule MWTClient.Sandbox.Server.Resources do
   # The grants over a resource that goes, and, for one still to review,
   # the agent waiting on it: it hears you declined it.
   defp drop_grants(state, resource) do
+    # A change an agent proposed to it goes with it.
+    state = MWTClient.Sandbox.Server.Edits.drop(state, resource)
+
     state =
       state.approvals
       |> Enum.filter(

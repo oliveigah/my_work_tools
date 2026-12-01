@@ -524,6 +524,7 @@ defmodule MWTClient.Sandbox.Server.State do
       grants: state.grants,
       credentials: Map.get(state, :credentials, []),
       networks: Map.get(state, :networks, []),
+      edits: Map.get(state, :edits, []),
       locks: Map.get(state, :locks, %{}),
       values: state.values,
       settings: state.settings,

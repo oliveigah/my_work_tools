@@ -130,6 +130,10 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   attr :resource_filters, :map, default: nil, doc: "the Resources tab's filters"
   attr :resource_page, :integer, default: 1
 
+  attr :edits, :list,
+    default: [],
+    doc: "the changes agents proposed, as `MWTClient.Sandbox.Server.Edits.views/1` gives them"
+
   def page(assigns) do
     %{grants: grants, term: term, filters: filters, now: now} = assigns
     found = search(grants, term)
@@ -218,6 +222,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
     <.needs_you
       to_review={@to_review}
       resources_to_review={@resources_to_review}
+      edits={@edits}
       locked={@locked}
       credentials={@credentials}
       networks={@networks}
@@ -398,6 +403,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
 
   attr :to_review, :integer, required: true
   attr :resources_to_review, :list, required: true
+  attr :edits, :list, default: []
   attr :locked, :list, required: true
   attr :credentials, :list, required: true
   attr :networks, :list, required: true
@@ -407,7 +413,7 @@ defmodule MWTClientWeb.SandboxLive.Grants do
   defp needs_you(assigns) do
     ~H"""
     <div
-      :if={@to_review > 0 or @resources_to_review != [] or @locked != []}
+      :if={@to_review > 0 or @resources_to_review != [] or @edits != [] or @locked != []}
       id="grants-needs-you"
       class="mb-5 space-y-1.5 rounded-lg border border-warn/40 bg-warn-soft/20 px-3 py-2.5 text-[12px] text-ink"
     >
@@ -455,6 +461,23 @@ defmodule MWTClientWeb.SandboxLive.Grants do
         >
           Show {if @to_review == 1, do: "it", else: "them"}
         </button>
+      </p>
+      <p :if={@edits != []} id="edits-to-review" class="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <.icon name="hero-pencil-square-micro" class="size-4 text-violet-strong" />
+        <span>Changes agents proposed, to review:</span>
+        <.link
+          :for={%{edit: edit} <- @edits}
+          patch={
+            case edit.target do
+              {:grant, id} -> ~p"/tools/sandbox/grants/#{id}"
+              resource -> MWTClient.Sandbox.Resource.path(resource)
+            end
+          }
+          id={"edits-to-review-#{elem(edit.target, 0)}-#{elem(edit.target, 1)}"}
+          class="font-semibold text-accent hover:underline"
+        >
+          {edit.name}
+        </.link>
       </p>
       <p :if={@locked != []} id="grants-locked" class="flex flex-wrap items-center gap-x-2 gap-y-1">
         <.icon name="hero-lock-closed-micro" class="size-4 text-bad" />
@@ -1151,6 +1174,10 @@ defmodule MWTClientWeb.SandboxLive.Grants do
     default: nil,
     doc: "its settings' form: `form`, `errors`, `preset`, `dirty` (`grant_settings_*` events)"
 
+  attr :edits, :list,
+    default: [],
+    doc: "the changes agents proposed, as `MWTClient.Sandbox.Server.Edits.views/1` gives them"
+
   @doc """
   One grant's page, in two parts. **Now**: whether it is on, for how
   long, how its uses are approved, what holds it back, what it allows
@@ -1187,7 +1214,8 @@ defmodule MWTClientWeb.SandboxLive.Grants do
         resource_to_review: Resource.to_review?(resource, assigns.credentials, assigns.networks),
         no_value:
           match?(%MWTClient.Sandbox.Credential{source: :stored}, credential) and
-            not Map.get(assigns.credential_values, credential.id, false)
+            not Map.get(assigns.credential_values, credential.id, false),
+        edit: Enum.find(assigns.edits, &(&1.edit.target == {:grant, assigns.grant.id}))
       )
 
     ~H"""
@@ -1227,6 +1255,15 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       now={@now}
       resource_to_review={if @resource_to_review, do: {@resource, @resource_name}}
       unsaved={match?(%{dirty: true}, @settings)}
+    />
+
+    <.edit_review
+      :if={@edit}
+      view={@edit}
+      what={if Grant.action?(@grant), do: "fixed call", else: "grant"}
+      live={edit_live_words(@grant, @now)}
+      unsaved={match?(%{dirty: true}, @settings)}
+      now={@now}
     />
 
     <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
@@ -1910,6 +1947,20 @@ defmodule MWTClientWeb.SandboxLive.Grants do
       </div>
     </section>
     """
+  end
+
+  # What accepting a change does at once, for a grant in use.
+  defp edit_live_words(%Grant{} = grant, now) do
+    cond do
+      Grant.auto_approved?(grant, now) ->
+        "It is on, and its uses go through without asking: the changes apply to them as soon as you accept."
+
+      Grant.on?(grant, now) ->
+        "It is on: the changes apply as soon as you accept."
+
+      true ->
+        nil
+    end
   end
 
   defp remove_words(%Grant{} = grant) do

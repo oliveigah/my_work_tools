@@ -113,6 +113,7 @@ defmodule MWTClient.Sandbox.Server do
   alias MWTClient.Sandbox.Server.{
     Approvals,
     Copying,
+    Edits,
     Firewall,
     Forwarding,
     Grants,
@@ -282,6 +283,9 @@ defmodule MWTClient.Sandbox.Server do
         # The networks the VM reaches, the Internet included, each under the
         # grants that name it (`MWTClient.Sandbox.Network`).
         networks: networks,
+        # The changes agents proposed to what you have, kept apart until
+        # you accept them (`MWTClient.Sandbox.Server.Edits`).
+        edits: saved[:edits] || [],
         # The locked resources (`{:credential, id}`, `{:network, id}`,
         # `:machine`), each with who holds it, you or the isolation, and
         # since when (`Server.Locks`): a locked resource refuses every use,
@@ -525,6 +529,9 @@ defmodule MWTClient.Sandbox.Server do
        credential_values:
          Map.new(Map.get(state, :credentials, []), &{&1.id, Map.has_key?(state.values, &1.id)}),
        networks: Map.get(state, :networks, []),
+       # The changes agents proposed to what you have, each with what it
+       # changes now (`MWTClient.Sandbox.Server.Edits`).
+       edits: Edits.views(state),
        locks: Map.get(state, :locks, %{}),
        values:
          Map.new(state.grants, fn grant ->
@@ -1059,7 +1066,7 @@ defmodule MWTClient.Sandbox.Server do
 
     case Grants.build_new(state, attrs, preset) do
       {:ok, grant, value} ->
-        grant = pinned(state, grant)
+        grant = Grants.pinned(state, grant)
 
         # A value pasted only for a credential the grant makes.
         values =
@@ -1086,32 +1093,15 @@ defmodule MWTClient.Sandbox.Server do
   end
 
   defp answer({:update_grant, id, attrs}, _from, state) do
-    with %Grant{} = grant <- Enum.find(state.grants, &(&1.id == id)),
-         {:ok, updated} <-
-           Grants.edit_grant(grant, attrs, state.grants, Map.get(state, :credentials, [])) do
-      updated = pinned(state, updated)
+    case Enum.find(state.grants, &(&1.id == id)) do
+      nil ->
+        {:reply, {:error, :not_found}, state}
 
-      state =
-        state
-        |> State.replace_grant(updated)
-        |> Grants.put_credential_of(updated)
-        |> Grants.put_network_of(updated)
-        |> State.log(%{
-          outcome: :grant,
-          summary: "#{grant.name} edited",
-          grant_id: id,
-          details: Grant.changes(grant, updated)
-        })
-        # What was minted the old way, and the cards asked under the old
-        # definition, don't outlive the edit.
-        |> Grants.edited(grant, updated)
-        |> State.write_inbox()
-        |> State.changed()
-
-      {:reply, {:ok, grant_by_id(state, id)}, state}
-    else
-      nil -> {:reply, {:error, :not_found}, state}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      grant ->
+        case Grants.update(state, grant, attrs) do
+          {:ok, state, updated} -> {:reply, {:ok, updated}, state}
+          {:error, reason} -> {:reply, {:error, reason}, state}
+        end
     end
   end
 
@@ -1229,6 +1219,9 @@ defmodule MWTClient.Sandbox.Server do
                 {:grant, grant} ->
                   Grants.save_proposed(state, grant, previous)
 
+                {:edit, edit} ->
+                  Edits.save(state, edit, previous)
+
                 resource ->
                   MWTClient.Sandbox.Server.Resources.save_proposed(state, resource, previous)
               end
@@ -1253,6 +1246,23 @@ defmodule MWTClient.Sandbox.Server do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  # You accept a change an agent proposed to what you have, on its page,
+  # as the page showed it.
+  defp answer({:accept_edit, target, revision}, _from, state) do
+    case Edits.accept(state, target, revision) do
+      {:ok, state, changed} -> {:reply, {:ok, changed}, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  # You decline a change an agent proposed: what it would change stays.
+  defp answer({:decline_edit, target}, _from, state) do
+    case Edits.find(state, target) do
+      nil -> {:reply, {:error, :not_found}, state}
+      _edit -> {:reply, :ok, Edits.decline(state, target)}
     end
   end
 
@@ -1297,7 +1307,7 @@ defmodule MWTClient.Sandbox.Server do
             # Accepting is approving it: a saved command's files are pinned
             # as they are now, as saving one on its page does (Q10), so a
             # file changed after you accepted makes its next run ask.
-            state = Grants.review(state, pinned(state, grant))
+            state = Grants.review(state, Grants.pinned(state, grant))
             reviewed = Enum.find(state.grants, &(&1.id == id))
 
             state =
@@ -2927,14 +2937,6 @@ defmodule MWTClient.Sandbox.Server do
 
   defp host_entry_fact(_about, _grant), do: []
 
-  # A saved command, pinned as you save it: the files it runs, as they are
-  # now (`MWTClient.Sandbox.Pins`). A run that finds one changed asks.
-  defp pinned(state, %Grant{kind: :command, script: script, dir: dir} = grant)
-       when is_binary(script) and is_binary(dir),
-       do: %{grant | pins: MWTClient.Sandbox.Pins.of(script, dir, ShareSync.root(state))}
-
-  defp pinned(_state, grant), do: grant
-
   # Screen the parts of a host run that can name a protected path:
   # its working directory, agent-written script, and supplied arguments.
   defp screen_command(state, approval) do
@@ -2958,8 +2960,11 @@ defmodule MWTClient.Sandbox.Server do
 
     # Declining what an agent proposed removes it, unless you accepted it
     # since: then it is yours. A resource goes with what was proposed over
-    # it.
+    # it. A change to what you have goes, and what it changes stays.
     cond do
+      Approval.edit?(approval) ->
+        Edits.drop(state, edit_target(approval))
+
       approval.resource &&
           MWTClient.Sandbox.Resource.to_review?(
             approval.resource,
@@ -2980,6 +2985,9 @@ defmodule MWTClient.Sandbox.Server do
 
   defp declined(state, _approval, _decision), do: state
 
+  defp ask_key(%Approval{kind: :activation, proposal: %{edit: true}} = approval),
+    do: {:edit, edit_target(approval)}
+
   defp ask_key(%Approval{kind: :activation, resource: {_kind, _id} = resource}),
     do: {:resource, resource}
 
@@ -2994,6 +3002,10 @@ defmodule MWTClient.Sandbox.Server do
   # padded with whitespace still counts as asking again.
   defp ask_key(%Approval{kind: :command, grant_id: id, script: script}),
     do: {:command, id, squish(script || "")}
+
+  # What an agent's ask on a change it proposed changes.
+  defp edit_target(%Approval{grant_id: id}) when is_binary(id), do: {:grant, id}
+  defp edit_target(%Approval{resource: resource}), do: resource
 
   defp squish(text), do: text |> String.replace(~r/\s+/, " ") |> String.trim()
 

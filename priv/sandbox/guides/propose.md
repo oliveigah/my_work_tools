@@ -12,7 +12,9 @@ propose` waits as `mwt request` does (exit 2 and an ask id for `mwt
 wait` while it waits; 0 once accepted, or for a grant once it is on; 3
 if they decline it, which removes it). Proposing again under the same
 `--name`, before they review it, changes it. It never carries a value,
-an approval mode or a start setting: those are the user's.
+an approval mode or a start setting: those are the user's. `--name` is
+at most 60 characters, and `--for` and `--reason` at most 1,000 each:
+longer is refused, never cut, so say it in fewer words.
 
 A credential and a grant over it, sent together: the user accepts the
 credential first, then the grant.
@@ -122,3 +124,24 @@ service expects, with the credential's value in its place.
 
 Prefer one to a command when a credential serves the service: the user
 reads the exact request on its card.
+
+## Changing what the user has
+
+To change a credential, network, grant or fixed call the user has, add
+`--edit NAME` (its id or name in `mwt grants`) to the propose line of
+its kind, with only the options that change it:
+
+    mwt propose grant --edit "klife only" \
+        --host api.github.com --host github.com --host uploads.github.com \
+        --reason "git push also goes to uploads.github.com"
+
+Each option replaces its field whole: list every `--host`, not only the
+new one. `--set FIELD=VALUE` sets any other field, `--name` renames it,
+and what you leave out stays. `--preset`, `--fill` and `--over` are
+refused, as is a change that changes nothing. A grant still to review
+takes no `--edit`: propose it again under its `--name`.
+
+It waits apart, and what it changes works as it is until the user
+accepts it on its page, field by field; `mwt propose` answers as for
+anything proposed (3 if they decline it, which keeps it as it was).
+Proposing a change to the same thing again replaces yours.

@@ -30,6 +30,8 @@ defmodule MWTClient.Sandbox.FormFields do
   the command itself, not from a field.
   """
 
+  alias MWTClient.Sandbox.{Credential, Grant, Network}
+
   @type thing ::
           :credential
           | :network
@@ -97,6 +99,105 @@ defmodule MWTClient.Sandbox.FormFields do
           nil
       end
     end)
+  end
+
+  @doc """
+  The form fields of a grant, an action or a resource you have, as its
+  form shows them when you edit it, every value a text: what an edit, yours
+  or one an agent proposes (`MWTClient.Sandbox.Edit`), starts from.
+  """
+  @spec current(Grant.t() | Credential.t() | Network.t()) :: %{String.t() => String.t() | nil}
+  def current(%Credential{} = credential) do
+    %{
+      "name" => credential.name,
+      "purpose" => credential.purpose,
+      "source" => if(match?({:minted, _}, credential.source), do: "minted", else: "stored"),
+      "mint" =>
+        case credential.source do
+          {:minted, command} -> command
+          _stored -> ""
+        end,
+      "env" => Enum.join(credential.env, ", "),
+      "file_env" => Enum.join(credential.file_env, ", "),
+      "git" => to_string(credential.git),
+      "keep_minutes" =>
+        if(credential.keep_minutes, do: Integer.to_string(credential.keep_minutes), else: ""),
+      "mint_per" => Atom.to_string(credential.mint_per),
+      "adapter" => Atom.to_string(credential.adapter),
+      "app_id" => (credential.app && credential.app.app_id) || "",
+      "installation_id" => (credential.app && credential.app.installation_id) || "",
+      "present_login" => to_string(Map.has_key?(credential.presents, :login)),
+      "present_id_header" => get_in(credential.presents, [:login, :header]) || "",
+      "present_metadata" => to_string(Map.has_key?(credential.presents, :metadata)),
+      "present_project" => get_in(credential.presents, [:metadata, :project]) || "",
+      "present_email" => get_in(credential.presents, [:metadata, :email]) || ""
+    }
+  end
+
+  def current(%Network{} = network) do
+    %{
+      "name" => network.name,
+      "purpose" => network.purpose,
+      "destinations" => Enum.join(network.destinations, "\n"),
+      "resolver" => network.resolver || "",
+      "anchor" => network.anchor || ""
+    }
+  end
+
+  def current(%Grant{} = grant) do
+    %{
+      "name" => grant.name,
+      "purpose" => grant.purpose,
+      "hosts" => Enum.join(grant.hosts, "\n"),
+      "resolver" => grant.resolver || "",
+      "anchor" => grant.anchor || "",
+      "carriers" => Enum.join(grant.carriers, ", "),
+      "env" => Enum.join(grant.env, ", "),
+      "file_env" => Enum.join(grant.file_env, ", "),
+      "git" => to_string(grant.git),
+      "mint_per" => Atom.to_string(grant.mint_per),
+      "keep_minutes" =>
+        if(grant.keep_minutes, do: Integer.to_string(grant.keep_minutes), else: ""),
+      "signs_as" => Enum.join(grant.signs_as, ", "),
+      "attributes" => MWTClient.Sandbox.Attributes.text(grant.attributes || %{}),
+      "covers_unread" => to_string(grant.covers_unread != false),
+      "present_metadata" => to_string(Map.has_key?(grant.presents, :metadata)),
+      "present_project" => get_in(grant.presents, [:metadata, :project]) || "",
+      "present_email" => get_in(grant.presents, [:metadata, :email]) || "",
+      "present_login" => to_string(Map.has_key?(grant.presents, :login)),
+      "present_id_header" => get_in(grant.presents, [:login, :header]) || "",
+      "source" => if(match?({:minted, _}, grant.source), do: "minted", else: "stored"),
+      "mint" =>
+        case grant.source do
+          {:minted, command} -> command
+          _stored -> ""
+        end,
+      # A grant over all of its network lists none: its targets are the
+      # network's, and empty says so.
+      "destinations" =>
+        if(
+          grant.kind == :network and is_binary(grant.network) and not Network.part?(grant),
+          do: "",
+          else: Enum.join(grant.destinations, "\n")
+        ),
+      "except" => Enum.join(grant.except, "\n"),
+      "path" => grant.path && Path.basename(grant.path),
+      "script" => grant.script,
+      "dir" => grant.dir,
+      "schema" => MWTClient.Sandbox.ParamSchema.text(grant.params),
+      "confined" => to_string(grant.confined),
+      "writes_dir" => to_string(grant.writes_dir),
+      "with" => Enum.join(grant.with, ", "),
+      "method" => grant.method,
+      "url" => grant.url,
+      "headers" => MWTClient.Sandbox.SavedRequest.header_lines(grant.headers),
+      "body" => grant.body || "",
+      # A request action's credential; a token grant's own form edits
+      # what its credential presents, as it always did.
+      "credential" => if(grant.kind in [:request, :token], do: Grant.credential_id(grant)),
+      "network" => if(grant.kind == :network, do: grant.network),
+      "start" => Atom.to_string(grant.start)
+    }
   end
 
   @doc """

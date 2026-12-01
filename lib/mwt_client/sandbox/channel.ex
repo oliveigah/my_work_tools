@@ -1310,6 +1310,7 @@ defmodule MWTClient.Sandbox.Channel do
       resolver: ask["resolver"],
       anchor: ask["via"],
       over: ask["over"],
+      edit: ask["edit"],
       minutes: ask["minutes"],
       reason: ask["reason"],
       agent: ask["agent"],
@@ -1823,6 +1824,22 @@ defmodule MWTClient.Sandbox.Channel do
     settled(approval, grant)
   end
 
+  defp settled(%Approval{status: :allowed, proposal: %{edit: true}} = approval, _grant),
+    do:
+      {0,
+       "The user accepted your changes to #{edited_name(approval)}: they apply now. mwt grants shows it as it is.\n"}
+
+  defp settled(
+         %Approval{status: :denied, proposal: %{edit: true}, decision: :gone} = approval,
+         _
+       ),
+       do: {3, "#{edited_name(approval)} was removed while you waited, and your changes with it."}
+
+  defp settled(%Approval{status: :denied, proposal: %{edit: true}} = approval, _grant),
+    do:
+      {3,
+       "The user declined your changes: #{edited_name(approval)} stays as it was. Don't propose them again unless they say so."}
+
   defp settled(%Approval{status: :allowed} = approval, %Grant{} = grant) do
     saved =
       if approval.proposal,
@@ -1864,6 +1881,9 @@ defmodule MWTClient.Sandbox.Channel do
     do: {3, "The user didn't answer in 30 minutes. Tell them what you need, then ask again."}
 
   defp settled(%Approval{}, nil), do: {3, "The grant no longer exists."}
+
+  defp edited_name(%Approval{title: title}),
+    do: String.replace_prefix(title, "Review changes to ", "")
 
   defp until(%Grant{expires_at: nil}), do: "until turned off"
 
@@ -1913,6 +1933,28 @@ defmodule MWTClient.Sandbox.Channel do
 
   # What the agent hears first of what it proposed: where it is, and that
   # nothing turns it on until the user accepts it.
+  defp proposed_words(%Approval{proposal: %{edit: true} = proposal} = approval, status) do
+    name = String.replace_prefix(approval.title, "Review changes to ", "")
+
+    changes =
+      case List.keyfind(approval.claims || [], "It changes", 0) do
+        {_label, fields} -> " They change: #{fields}."
+        nil -> ""
+      end
+
+    saved =
+      if proposal.updated,
+        do: "Your changes to #{name} are replaced by these: still to review.#{changes}",
+        else:
+          "Saved your changes to #{name}, for the user to review on its page in MWT.#{changes}"
+
+    if status == 2,
+      do:
+        saved <>
+          " Nothing of them applies until they accept them; #{name} works as it is meanwhile. The answer below says when.\n",
+      else: saved <> "\n"
+  end
+
   defp proposed_words(%Approval{resource: {kind, id}, proposal: proposal}, status) do
     saved =
       if Map.get(proposal || %{}, :updated),
@@ -1990,6 +2032,34 @@ defmodule MWTClient.Sandbox.Channel do
   defp proposal_refusal(:no_script, _ask),
     do: "Give the script after --, or on stdin. See: mwt help"
 
+  defp proposal_refusal({:too_long, field, longest, length}, _ask),
+    do:
+      "Not proposed: #{too_long_option(field)} is #{length} characters, and MWT takes at most #{longest}, " <>
+        "so the user reads it whole. Say it in fewer words."
+
+  defp proposal_refusal({:edit_option, option}, _ask),
+    do:
+      "Not proposed: #{option} starts something new, and --edit changes what the user has. " <>
+        "Give only the options that change it, each replacing that field whole."
+
+  defp proposal_refusal({:edit_unknown, words, name}, _ask),
+    do:
+      ~s[No #{words} is called "#{name}". mwt grants lists what the user has, by id; ] <>
+        "to propose a new one, leave out --edit."
+
+  defp proposal_refusal({:edit_built_in, name}, _ask),
+    do: "#{name} is MWT's own: nothing of it can change."
+
+  defp proposal_refusal({:edit_to_review, name}, _ask),
+    do:
+      "#{name} is still to review: propose it again under its --name, without --edit, " <>
+        "to change what the user will review."
+
+  defp proposal_refusal({:edit_nothing, name}, _ask),
+    do:
+      "Not proposed: nothing of #{name} would change. Each option you give replaces that field " <>
+        "whole: give the ones whose value differs from what mwt grants shows."
+
   defp proposal_refusal({:proposal, message}, _ask),
     do: "Not proposed: #{message} See mwt help for what mwt propose takes."
 
@@ -2004,6 +2074,10 @@ defmodule MWTClient.Sandbox.Channel do
   defp proposal_refusal(:isolated, _ask), do: @isolated
 
   defp proposal_refusal(reason, ask), do: refusal(reason, ask)
+
+  defp too_long_option(:name), do: "--name"
+  defp too_long_option(:purpose), do: "--for"
+  defp too_long_option(:reason), do: "--reason"
 
   defp run_refusal({:values, %Grant{} = grant, problem}),
     do:

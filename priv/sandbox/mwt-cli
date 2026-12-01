@@ -122,7 +122,7 @@ mwt - ask MWT, the user's control panel, for access
   is on; 2 while it waits, then mwt wait ID; 3 if they decline it, which
   removes it).
   Proposing again under the same --name, before they review it, changes
-  it. Each kind starts from a preset of what it makes (--preset ID, its
+  it; add --edit NAME to change one the user has (below). Each kind starts from a preset of what it makes (--preset ID, its
   blanks filled with --fill NAME=VALUE), its options set their fields,
   and --set FIELD=VALUE sets any field its form has, over both (a field
   you name wrong, or one of the user's, is refused with the list). It
@@ -209,6 +209,20 @@ mwt - ask MWT, the user's control panel, for access
       HTTP status on stderr, and mwt exits 0 for a 2xx answer, 22 for any
       other. Design it as a saved command: one job, read-only unless
       changing something is its job.
+
+  mwt propose KIND --edit NAME [the options that change it ...] [--set FIELD=VALUE ...] --reason "why it should change"
+      Example: mwt propose grant --edit "klife only" --host api.github.com --host github.com --host uploads.github.com --reason "..."
+      Propose a change to a credential, network, grant, saved command or
+      fixed request the user has, by its id or name: KIND is the word you
+      would propose it with (credential, network, grant, commands, or its
+      credential for a fixed request). Each option you give replaces that
+      field whole (every --host, not only the new one); --name renames it;
+      what you leave out stays. No --preset, --fill or --over. It waits
+      apart, and applies only once the user accepts it on its page, field
+      by field; meanwhile it works as it is. A grant still to review is
+      changed by proposing it again under its --name instead.
+      --name is at most 60 characters, --for and --reason 1,000: longer
+      is refused, never cut.
 
   mwt run --reason "why it must run on the user's machine" [--dir DIR] [--timeout 120] [--wait 60] -- COMMAND [ARG...]
   mwt run --reason "..." [options] <<'EOF'
@@ -1386,7 +1400,7 @@ wrong=1
 [ "$command" = call ] && wrong=122
 
 grant="" need="" reason="" minutes=60 wait=60 id="" dir="" timeout=120 timeout_given="" title="" body="" onto="" from="" suggest_save="" save_for="" no_checks="" name="" purpose="" method="" url="" data="" watch=0 with_credential="" recent="" dry_run=false
-preset="" mint="" keep_minutes="" metadata_project="" metadata_account="" resolver="" via="" git=false login_file=false id_token_header="" over=""
+preset="" mint="" keep_minutes="" metadata_project="" metadata_account="" resolver="" via="" git=false login_file=false id_token_header="" over="" edit=""
 headers=()
 sets=()
 fills=()
@@ -1471,6 +1485,8 @@ while [ $# -gt 0 ]; do
     --via=*) via=${1#*=}; shift ;;
     --over) over=${2-}; shift 2 || shift ;;
     --over=*) over=${1#*=}; shift ;;
+    --edit) edit=${2-}; shift 2 || shift ;;
+    --edit=*) edit=${1#*=}; shift ;;
     --set) sets+=("${2-}"); shift 2 || shift ;;
     --set=*) sets+=("${1#*=}"); shift ;;
     --fill) fills+=("${2-}"); shift 2 || shift ;;
@@ -1677,9 +1693,10 @@ case $command in
     set_json=$(json_pairs --set ${sets[@]+"${sets[@]}"}) || exit 1
     fill_json=$(json_pairs --fill ${fills[@]+"${fills[@]}"}) || exit 1
     identify
-    [ -z "$dir" ] && dir=$PWD
-    dir=$( (cd "$dir" 2>/dev/null && pwd -P) || printf '%s' "$dir")
-    send "{\"command\":\"propose\",\"over\":$(json "$over"),\"set\":$set_json,\"fill\":$fill_json,\"grant\":$(json "$grant"),\"name\":$(json "$name"),\"for\":$(json "$purpose"),\"script\":$(json "$script"),\"params\":[${listed#,}],\"dir\":$(json "$dir"),\"method\":$(json "$method"),\"url\":$(json "$url"),\"headers\":[${sent#,}],\"data\":$(json "$data"),\"preset\":$(json "$preset"),\"hosts\":$(json_list ${hosts[@]+"${hosts[@]}"}),\"env\":$(json_list ${envs[@]+"${envs[@]}"}),\"file_env\":$(json_list ${file_envs[@]+"${file_envs[@]}"}),\"carriers\":$(json_list ${carriers[@]+"${carriers[@]}"}),\"git\":$git,\"mint\":$(json "$mint"),\"keep_minutes\":$(json "$keep_minutes"),\"signs_as\":$(json_list ${signs_as[@]+"${signs_as[@]}"}),\"login_file\":$login_file,\"id_token_header\":$(json "$id_token_header"),\"metadata_project\":$(json "$metadata_project"),\"metadata_account\":$(json "$metadata_account"),\"destinations\":$(json_list ${destinations[@]+"${destinations[@]}"}),\"resolver\":$(json "$resolver"),\"via\":$(json "$via"),\"reason\":$(json "$reason"),\"minutes\":$minutes,\"wait\":$wait,$(identity)}"
+    # A change keeps a saved command's folder unless --dir names another.
+    [ -z "$dir" ] && [ -z "$edit" ] && dir=$PWD
+    [ -n "$dir" ] && dir=$( (cd "$dir" 2>/dev/null && pwd -P) || printf '%s' "$dir")
+    send "{\"command\":\"propose\",\"edit\":$(json "$edit"),\"over\":$(json "$over"),\"set\":$set_json,\"fill\":$fill_json,\"grant\":$(json "$grant"),\"name\":$(json "$name"),\"for\":$(json "$purpose"),\"script\":$(json "$script"),\"params\":[${listed#,}],\"dir\":$(json "$dir"),\"method\":$(json "$method"),\"url\":$(json "$url"),\"headers\":[${sent#,}],\"data\":$(json "$data"),\"preset\":$(json "$preset"),\"hosts\":$(json_list ${hosts[@]+"${hosts[@]}"}),\"env\":$(json_list ${envs[@]+"${envs[@]}"}),\"file_env\":$(json_list ${file_envs[@]+"${file_envs[@]}"}),\"carriers\":$(json_list ${carriers[@]+"${carriers[@]}"}),\"git\":$git,\"mint\":$(json "$mint"),\"keep_minutes\":$(json "$keep_minutes"),\"signs_as\":$(json_list ${signs_as[@]+"${signs_as[@]}"}),\"login_file\":$login_file,\"id_token_header\":$(json "$id_token_header"),\"metadata_project\":$(json "$metadata_project"),\"metadata_account\":$(json "$metadata_account"),\"destinations\":$(json_list ${destinations[@]+"${destinations[@]}"}),\"resolver\":$(json "$resolver"),\"via\":$(json "$via"),\"reason\":$(json "$reason"),\"minutes\":$minutes,\"wait\":$wait,$(identity)}"
     ;;
   wait)
     if [ -z "$id" ]; then

@@ -31,6 +31,9 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   # An agent's ask waits this long for you; the agent itself waits less and
   # comes back with `mwt wait`.
   @activation_hold_seconds 30 * 60
+
+  @doc "How long an agent's ask for access waits for you, in seconds."
+  def activation_hold_seconds, do: @activation_hold_seconds
   @max_waiting_activations 10
   # The VM's requests and connections waiting for you: each holds what MWT
   # read of it (a request, up to 64 KiB of body), shows on every page and
@@ -207,6 +210,11 @@ defmodule MWTClient.Sandbox.Server.Approvals do
       _other -> false
     end
   end
+
+  # A change an agent proposed is accepted on the page of what it changes:
+  # from its card, it is only declined.
+  def fits?(%Approval{kind: :activation, proposal: %{edit: true}}, decision, _state),
+    do: decision == :decline
 
   def fits?(%Approval{kind: :activation} = approval, decision, state) do
     case decision do
@@ -607,7 +615,8 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   def settle_activations(state, grant_id, minutes, uses) do
     state.approvals
     |> Enum.filter(
-      &(&1.status == :waiting and &1.kind == :activation and &1.grant_id == grant_id)
+      &(&1.status == :waiting and &1.kind == :activation and &1.grant_id == grant_id and
+          not Approval.edit?(&1))
     )
     |> Enum.reduce(state, fn approval, acc ->
       acc
@@ -825,21 +834,35 @@ defmodule MWTClient.Sandbox.Server.Approvals do
   Nothing is saved here.
   """
   def proposal(state, ask) do
-    reason = ask |> Map.get(:reason) |> Shown.text() |> String.trim() |> String.slice(0, 1_000)
+    reason = ask |> Map.get(:reason) |> Shown.text() |> String.trim()
     agent = ask |> Map.get(:agent) |> Shown.text() |> String.trim() |> String.slice(0, 60)
     agent = if agent == "", do: "An agent", else: agent
     minutes = Map.get(ask, :minutes) || 60
     wanted = ask |> Map.get(:grant) |> State.to_text() |> String.trim()
-    name = ask |> Map.get(:name) |> line() |> String.slice(0, 60)
-    purpose = ask |> Map.get(:purpose) |> line() |> String.slice(0, 280)
+    name = ask |> Map.get(:name) |> line()
+    purpose = ask |> Map.get(:purpose) |> line()
+    edit = ask |> Map.get(:edit) |> line()
     ask = Map.merge(ask, %{name: name, purpose: purpose})
 
     cond do
       reason == "" ->
         {:error, :no_reason}
 
+      # What you read is what the agent wrote: too long is refused, never
+      # cut short.
+      too_long = too_long(reason: reason, name: name, purpose: purpose) ->
+        {:error, too_long}
+
       not (is_integer(minutes) and minutes in 1..1440) ->
         {:error, :bad_minutes}
+
+      edit != "" ->
+        edit_proposal(state, wanted, edit, ask, %{
+          agent: agent,
+          thread: Approval.thread(ask),
+          reason: reason,
+          minutes: minutes
+        })
 
       name == "" ->
         {:error, :no_name}
@@ -859,6 +882,15 @@ defmodule MWTClient.Sandbox.Server.Approvals do
           made = stamped(made, Proposal.stamp(said, State.now()))
           {:ok, made, proposal_ask(made, target, said, previous), previous}
         end
+    end
+  end
+
+  # A change to what you have, kept apart until you accept it
+  # (`MWTClient.Sandbox.Server.Edits`).
+  defp edit_proposal(state, wanted, name, ask, said) do
+    with {:ok, edit, approval, previous} <-
+           MWTClient.Sandbox.Server.Edits.proposal(state, wanted, name, ask, said) do
+      {:ok, {:edit, edit}, approval, previous}
     end
   end
 
@@ -992,31 +1024,38 @@ defmodule MWTClient.Sandbox.Server.Approvals do
     )
   end
 
-  defp room(state, nil) do
+  @doc """
+  Whether an agent may propose one more thing for you to review: `:ok`
+  when it replaces `previous`, one of its own still to review, or when
+  fewer than #{@max_to_review} wait, changes to what you have included;
+  else `{:error, :too_many_proposals}`.
+  """
+  def room(state, nil) do
     to_review =
       Enum.count(state.grants, &Grant.to_review?/1) +
         Enum.count(
           Map.get(state, :credentials, []) ++ Map.get(state, :networks, []),
           &match?(%{proposal: %{reviewed_at: nil}}, &1)
-        )
+        ) + length(Map.get(state, :edits, []))
 
     if to_review >= @max_to_review, do: {:error, :too_many_proposals}, else: :ok
   end
 
-  defp room(_state, _previous), do: :ok
+  def room(_state, _previous), do: :ok
 
-  # A command action runs in the folder the agent names, as this
-  # machine has it: a shared folder's path, or your home folder.
-  defp place(state, {:over, :machine, _over}, ask) do
+  @doc """
+  A command action runs in the folder the agent names (`ask.dir`), as this
+  machine has it: a shared folder's path, or your home folder. Anything
+  else runs nowhere: the folder the CLI always sends is no field of it.
+  """
+  def place(state, {:over, :machine, _over}, ask) do
     asked = ask |> Map.get(:dir) |> State.to_text() |> String.trim()
     shares = state.settings.shares ++ HostCommand.halves(ShareSync.root(state))
     dir = asked |> HostCommand.place(shares, System.user_home!()) |> elem(1)
     Map.put(ask, :dir, dir)
   end
 
-  # Anything else runs nowhere: the folder the CLI always sends is no
-  # field of it.
-  defp place(_state, _target, ask), do: Map.delete(ask, :dir)
+  def place(_state, _target, ask), do: Map.delete(ask, :dir)
 
   # The ask the agent waits on: for a grant, answered once you accept it
   # and it turns on; for a resource, once you accept it. Declining it
@@ -1059,6 +1098,22 @@ defmodule MWTClient.Sandbox.Server.Approvals do
 
   defp line(text),
     do: text |> Shown.text() |> String.replace(~r/\s+/, " ") |> String.trim()
+
+  # The most an agent may write in each of a proposal's words, in
+  # characters: a name you read on an approval, what it is for, why it
+  # asks. Room enough for a careful sentence or three; more is refused
+  # whole, so you never read words cut mid-phrase.
+  @longest [name: 60, purpose: 1_000, reason: 1_000]
+
+  @doc "The most an agent may write in a proposal's `field`, in characters."
+  def longest(field), do: Keyword.fetch!(@longest, field)
+
+  defp too_long(fields) do
+    Enum.find_value(fields, fn {field, text} ->
+      length = String.length(text)
+      if length > longest(field), do: {:too_long, field, longest(field), length}
+    end)
+  end
 
   @doc """
   One waiting ask per grant (and per described need): asking again joins it.

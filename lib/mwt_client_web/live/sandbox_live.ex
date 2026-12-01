@@ -86,6 +86,9 @@ defmodule MWTClientWeb.SandboxLive do
   # nil reaches everything the journal keeps.
   @windows %{"hour" => 3_600, "day" => 86_400, "week" => 604_800, "all" => nil}
 
+  # What a change an agent proposed may be to, as its page names it.
+  @edit_kinds %{"grant" => :grant, "credential" => :credential, "network" => :network}
+
   @impl true
   def mount(_params, _session, socket) do
     username = socket.assigns.current_scope.user.username
@@ -130,6 +133,7 @@ defmodule MWTClientWeb.SandboxLive do
      |> assign(:terminal_since, 0)
      |> assign(:credentials, [])
      |> assign(:networks, [])
+     |> assign(:edits, [])
      |> assign(:locks, %{})
      |> assign(:confirm, nil)
      |> assign(:create_dialog, nil)
@@ -455,6 +459,7 @@ defmodule MWTClientWeb.SandboxLive do
                   page={@grant_page}
                   resource_filters={@resource_filters}
                   resource_page={@resource_page}
+                  edits={@edits}
                   console={
                     %{
                       history: @console_history,
@@ -487,6 +492,7 @@ defmodule MWTClientWeb.SandboxLive do
                     locks={@locks}
                     credential_values={@credential_values}
                     settings={@grant_settings}
+                    edits={@edits}
                   />
                 <% else %>
                   <div id="grant-missing" class="rounded-xl border border-dashed border-line">
@@ -512,6 +518,7 @@ defmodule MWTClientWeb.SandboxLive do
                   modes={@modes}
                   now={@now}
                   settings={@resource_settings}
+                  edits={@edits}
                 />
               <% :activity -> %>
                 <Activity.page
@@ -1425,6 +1432,53 @@ defmodule MWTClientWeb.SandboxLive do
   end
 
   # A resource an agent proposed, accepted on its page as it showed it.
+  # A change an agent proposed to what you have, accepted on the page of
+  # what it changes, as the page showed it; or declined there.
+  def handle_event("accept_edit", %{"kind" => kind, "id" => id} = params, socket)
+      when is_map_key(@edit_kinds, kind) and is_binary(id) do
+    target = {Map.fetch!(@edit_kinds, kind), id}
+
+    case Sandbox.accept_edit(socket.assigns.username, target, params["revision"]) do
+      {:ok, changed} ->
+        {:noreply,
+         socket
+         |> put_notice(:success, "#{changed.name} is changed",
+           body: "As the agent proposed it. The agent hears so."
+         )
+         |> refresh()}
+
+      {:error, :changed} ->
+        {:noreply,
+         socket
+         |> put_notice(:error, "The agent changed its proposal as you read it",
+           body: "Read it again before you accept it."
+         )
+         |> refresh()}
+
+      {:error, {:proposal, message}} ->
+        {:noreply, socket |> put_notice(:error, "Not changed", body: message) |> refresh()}
+
+      {:error, _gone} ->
+        {:noreply, socket |> settled_notice() |> refresh()}
+    end
+  end
+
+  def handle_event("decline_edit", %{"kind" => kind, "id" => id}, socket)
+      when is_map_key(@edit_kinds, kind) and is_binary(id) do
+    case Sandbox.decline_edit(socket.assigns.username, {Map.fetch!(@edit_kinds, kind), id}) do
+      :ok ->
+        {:noreply,
+         socket
+         |> put_notice(:info, "Changes declined",
+           body: "It stays as it was. The agent hears you declined them."
+         )
+         |> refresh()}
+
+      {:error, _gone} ->
+        {:noreply, socket |> settled_notice() |> refresh()}
+    end
+  end
+
   def handle_event("accept_resource", %{"kind" => kind, "id" => id} = params, socket)
       when kind in ["credential", "network"] do
     resource = MWTClient.Sandbox.Resource.from_path(kind, id)
@@ -4543,62 +4597,7 @@ defmodule MWTClientWeb.SandboxLive do
   defp turn_on_notice(socket, _other),
     do: put_notice(socket, :warning, "Not turned on", body: "Nothing changed: try again.")
 
-  defp edit_fields(%Grant{} = grant) do
-    %{
-      "name" => grant.name,
-      "purpose" => grant.purpose,
-      "hosts" => Enum.join(grant.hosts, "\n"),
-      "resolver" => grant.resolver || "",
-      "anchor" => grant.anchor || "",
-      "carriers" => Enum.join(grant.carriers, ", "),
-      "env" => Enum.join(grant.env, ", "),
-      "file_env" => Enum.join(grant.file_env, ", "),
-      "git" => to_string(grant.git),
-      "mint_per" => Atom.to_string(grant.mint_per),
-      "keep_minutes" =>
-        if(grant.keep_minutes, do: Integer.to_string(grant.keep_minutes), else: ""),
-      "signs_as" => Enum.join(grant.signs_as, ", "),
-      "attributes" => MWTClient.Sandbox.Attributes.text(grant.attributes || %{}),
-      "covers_unread" => to_string(grant.covers_unread != false),
-      "present_metadata" => to_string(Map.has_key?(grant.presents, :metadata)),
-      "present_project" => get_in(grant.presents, [:metadata, :project]) || "",
-      "present_email" => get_in(grant.presents, [:metadata, :email]) || "",
-      "present_login" => to_string(Map.has_key?(grant.presents, :login)),
-      "present_id_header" => get_in(grant.presents, [:login, :header]) || "",
-      "source" => if(match?({:minted, _}, grant.source), do: "minted", else: "stored"),
-      "mint" =>
-        case grant.source do
-          {:minted, command} -> command
-          _stored -> ""
-        end,
-      # A grant over all of its network lists none: its targets are the
-      # network's, and empty says so.
-      "destinations" =>
-        if(
-          grant.kind == :network and is_binary(grant.network) and
-            not MWTClient.Sandbox.Network.part?(grant),
-          do: "",
-          else: Enum.join(grant.destinations, "\n")
-        ),
-      "except" => Enum.join(grant.except, "\n"),
-      "path" => grant.path && Path.basename(grant.path),
-      "script" => grant.script,
-      "dir" => grant.dir,
-      "schema" => MWTClient.Sandbox.ParamSchema.text(grant.params),
-      "confined" => to_string(grant.confined),
-      "writes_dir" => to_string(grant.writes_dir),
-      "with" => Enum.join(grant.with, ", "),
-      "method" => grant.method,
-      "url" => grant.url,
-      "headers" => SavedRequest.header_lines(grant.headers),
-      "body" => grant.body || "",
-      # A request action's credential; a token grant's own form edits
-      # what its credential presents, as it always did.
-      "credential" => if(grant.kind in [:request, :token], do: Grant.credential_id(grant)),
-      "network" => if(grant.kind == :network, do: grant.network),
-      "start" => Atom.to_string(grant.start)
-    }
-  end
+  defp edit_fields(%Grant{} = grant), do: MWTClient.Sandbox.FormFields.current(grant)
 
   # What became of a released slot's branch, in a line.
   defp released_words(_branch, nil), do: nil

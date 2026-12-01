@@ -384,6 +384,10 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
   attr :modes, :map, required: true
   attr :now, DateTime, required: true
 
+  attr :edits, :list,
+    default: [],
+    doc: "the changes agents proposed, as `MWTClient.Sandbox.Server.Edits.views/1` gives them"
+
   attr :settings, :map,
     default: nil,
     doc: "its settings' form: `form`, `errors`, `dirty` (`resource_settings_*` events)"
@@ -416,7 +420,9 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
         over_grants: Enum.sort_by(over, & &1.name),
         usage: usage(over, assigns.now),
         dom: resource && dom_id(resource),
-        built_in?: built_in?(found)
+        built_in?: built_in?(found),
+        edit: Enum.find(assigns.edits, &(&1.edit.target == resource)),
+        on_over: Enum.count(over, &Grant.on?(&1, assigns.now))
       )
 
     ~H"""
@@ -534,6 +540,21 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
           </span>
         </div>
       </div>
+
+      <.edit_review
+        :if={@edit}
+        view={@edit}
+        what={kind_word(@resource)}
+        live={
+          case @on_over do
+            0 -> nil
+            1 -> "A grant over it is on: the changes apply to it as soon as you accept."
+            n -> "#{n} grants over it are on: the changes apply to them as soon as you accept."
+          end
+        }
+        unsaved={match?(%{dirty: true}, @settings)}
+        now={@now}
+      />
 
       <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
         <div class="min-w-0 space-y-5">
@@ -1445,43 +1466,10 @@ defmodule MWTClientWeb.SandboxLive.ResourcePages do
   end
 
   @doc "A resource's form fields, as its dialog shows them."
-  def form_fields(%Credential{} = credential) do
-    %{
-      "name" => credential.name,
-      "purpose" => credential.purpose,
-      "source" => if(match?({:minted, _}, credential.source), do: "minted", else: "stored"),
-      "mint" =>
-        case credential.source do
-          {:minted, command} -> command
-          _stored -> ""
-        end,
-      "env" => Enum.join(credential.env, ", "),
-      "file_env" => Enum.join(credential.file_env, ", "),
-      "git" => to_string(credential.git),
-      "keep_minutes" =>
-        if(credential.keep_minutes, do: Integer.to_string(credential.keep_minutes), else: ""),
-      "mint_per" => Atom.to_string(credential.mint_per),
-      "adapter" => Atom.to_string(credential.adapter),
-      "app_id" => (credential.app && credential.app.app_id) || "",
-      "installation_id" => (credential.app && credential.app.installation_id) || "",
-      "present_login" => to_string(Map.has_key?(credential.presents, :login)),
-      "present_id_header" => get_in(credential.presents, [:login, :header]) || "",
-      "present_metadata" => to_string(Map.has_key?(credential.presents, :metadata)),
-      "present_project" => get_in(credential.presents, [:metadata, :project]) || "",
-      "present_email" => get_in(credential.presents, [:metadata, :email]) || ""
-    }
-  end
+  def form_fields(%Credential{} = credential),
+    do: MWTClient.Sandbox.FormFields.current(credential)
 
-  def form_fields(%Network{} = network) do
-    %{
-      "name" => network.name,
-      "purpose" => network.purpose,
-      "destinations" => Enum.join(network.destinations, "\n"),
-      "resolver" => network.resolver || "",
-      "anchor" => network.anchor || ""
-    }
-  end
-
+  def form_fields(%Network{} = network), do: MWTClient.Sandbox.FormFields.current(network)
   def form_fields(:credential), do: %{"source" => "stored", "adapter" => "bearer"}
   def form_fields(:network), do: %{}
 
