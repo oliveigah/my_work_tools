@@ -16,7 +16,9 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
           uptime: "100.00",
           rx: 1_000,
           tx: 2_000,
-          procs: [{1, 10, 5, 300, 50, "init"}]
+          procs: [{1, 10, 5, 300, 50, "init"}],
+          buddy: [],
+          reporting: ""
         },
         Map.new(o)
       )
@@ -43,6 +45,10 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
     Cached:          1200000 kB
     Shmem:            200000 kB
     SReclaimable:     100000 kB
+    @buddy
+    #{Enum.join(o.buddy, "\n")}
+    @reporting
+    #{o.reporting}
     @net
         lo:  555555    10    0    0    0     0          0         0   555555    10    0    0    0     0       0          0
       eth0: #{o.rx}    20    0    0    0     0          0         0 #{o.tx}    30    0    0    0     0       0          0
@@ -106,6 +112,30 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
       assert memory.total == 4_000_000 * kib
       assert memory.available == 2_500_000 * kib
       assert memory.used + memory.cache + 1_000_000 * kib == memory.total
+    end
+
+    test "counts what is free in pieces smaller than the VM reports free" do
+      buddy = [
+        "Node 0, zone      DMA32      3      2      1      0      0      0      0      0      0      1      2",
+        "Node 0, zone    Movable     10      0      0      0      0      0      0      0      1      4      8"
+      ]
+
+      {:ok, %{memory: memory}} = Sample.parse(output(buddy: buddy, reporting: "9"))
+
+      # Orders 0 to 8 (4 KiB to 1 MiB); the 2 and 4 MiB pieces are reported.
+      dma32 = 3 * 4096 + 2 * 8192 + 1 * 16_384
+      movable = 10 * 4096 + 1 * 1024 * 1024
+      assert memory.scattered == dma32 + movable
+    end
+
+    test "nothing is scattered when the VM reports no free memory" do
+      {:ok, %{memory: memory}} = Sample.parse(output())
+      assert memory.scattered == nil
+
+      # A kernel without free page reporting has no reporting order.
+      buddy = ["Node 0, zone   Normal    100    0    0    0    0    0    0    0    0    0    0"]
+      {:ok, %{memory: memory}} = Sample.parse(output(buddy: buddy))
+      assert memory.scattered == nil
     end
 
     test "names may hold spaces, tabs and parentheses" do
@@ -177,7 +207,17 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
         File.write!(Path.join([proc, "#{pid}", "stat"]), line)
       end
 
-      {output, 0} = System.cmd("sh", ["-c", Sample.script(), "mwt-monitor", proc])
+      File.write!(Path.join(proc, "buddyinfo"), """
+      Node 0, zone      DMA32     5      0      0      0      0      0      0      0      0      0      1
+      Node 0, zone    Movable     0      1      0      0      0      0      0      0      0      3      7
+      """)
+
+      sys = Path.join(proc, "sys")
+      reporting = Path.join(sys, "module/page_reporting/parameters/page_reporting_order")
+      File.mkdir_p!(Path.dirname(reporting))
+      File.write!(reporting, "9\n")
+
+      {output, 0} = System.cmd("sh", ["-c", Sample.script(), "mwt-monitor", proc, sys])
       assert {:ok, guest} = Sample.parse(output)
 
       assert guest.cpus == 2
@@ -191,6 +231,9 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
 
       # The shell's glob sorts by locale (en_US puts 11/ before 1/).
       page = guest.processes |> Enum.find(&(&1.pid == 1)) |> Map.fetch!(:rss) |> div(737)
+
+      # Five free pages, and one piece of two; the rest is reported.
+      assert guest.memory.scattered == 7 * page
 
       assert Enum.sort_by(guest.processes, & &1.pid) == [
                %{pid: 1, start: 88, ticks: 331, rss: 737 * page, name: "init.krun"},

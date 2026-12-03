@@ -4,7 +4,9 @@ defmodule MWTClientWeb.SandboxLive.Monitor do
   the VM uses inside (CPU, memory, network, its disks, its busiest
   processes) and what it costs your machine (the memory its processes hold
   on the host, the space its disk images take), sampled every few seconds
-  while it runs, with the last ten minutes as sparklines.
+  while it runs, with the last ten minutes as sparklines. Under what the VM
+  holds on your machine, a button packs the VM's memory, so the machine
+  takes back what is free in it (`MWTClient.Sandbox.Monitor.reclaim/1`).
 
   Each figure is a stat tile: the value now, what it is out of, and a
   sparkline of the last ten minutes in a quiet ink with the latest point in
@@ -16,6 +18,8 @@ defmodule MWTClientWeb.SandboxLive.Monitor do
   use MWTClientWeb, :html
 
   import MWTClientWeb.SandboxLive.Components, only: [bytes: 1]
+
+  alias MWTClientWeb.SandboxLive.Components
 
   # The sparklines' drawing box and window.
   @width 120
@@ -33,7 +37,10 @@ defmodule MWTClientWeb.SandboxLive.Monitor do
       assign(assigns,
         latest: assigns.monitor && assigns.monitor.latest,
         history: (assigns.monitor && assigns.monitor.history) || [],
-        error: assigns.monitor && assigns.monitor.error
+        error: assigns.monitor && assigns.monitor.error,
+        compaction:
+          (assigns.monitor && Map.get(assigns.monitor, :compaction)) ||
+            %{running: false, last: nil}
       )
 
     ~H"""
@@ -148,9 +155,13 @@ defmodule MWTClientWeb.SandboxLive.Monitor do
               label="On your machine"
               value={host_value(@latest.host)}
               detail={host_detail(@latest.host)}
+              warning={@compaction.last && @compaction.last.error}
             >
               <:help>
                 What the VM costs this machine: the memory its processes hold here, which is often far less than the VM's own figures suggest, and their CPU as a share of one of your cores.
+                <span :if={is_integer(@latest.memory[:scattered])} class="mt-1.5 block">
+                  The VM gives memory back here in whole 2 MiB blocks it doesn't use. What is free in smaller pieces, between pages still in use, stays held here: up to the figure under the graph. Return it packs the VM's pages together, so those pieces come back within seconds. The VM keeps its size and its file cache; its programs may pause for a moment while their pages move.
+                </span>
               </:help>
               <.sparkline
                 :if={@latest.host}
@@ -161,6 +172,44 @@ defmodule MWTClientWeb.SandboxLive.Monitor do
                 format={&bytes/1}
                 until={@latest.at}
               />
+              <div
+                :if={is_integer(@latest.memory[:scattered])}
+                class="mt-2 flex items-center gap-2 text-[11px] text-faint"
+              >
+                <span id="vm-scattered" class="min-w-0 flex-1 truncate">
+                  {bytes(@latest.memory.scattered)} of it free in the VM
+                </span>
+                <button
+                  id="vm-reclaim"
+                  type="button"
+                  phx-click="reclaim_memory"
+                  disabled={@compaction.running}
+                  title="Pack the VM's memory, so this machine takes back what is free in it"
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-line px-2 py-0.5 text-muted transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+                >
+                  <.icon
+                    :if={@compaction.running}
+                    name="hero-arrow-path-micro"
+                    class="size-3 animate-spin"
+                  />
+                  {if @compaction.running, do: "Returning…", else: "Return it"}
+                </button>
+              </div>
+              <p
+                :if={last = !@compaction.running && @compaction.last}
+                id="vm-reclaimed"
+                class={[
+                  "mt-1 truncate text-[11px]",
+                  if(last.error, do: "text-warn-strong", else: "text-faint")
+                ]}
+                title={last.error}
+              >
+                <%= if last.error do %>
+                  Packing failed: {last.error}
+                <% else %>
+                  Packed {Components.ago(last.at, @latest.at)}, with {bytes(last.before)} free in pieces before
+                <% end %>
+              </p>
             </.tile>
           </div>
 

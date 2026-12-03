@@ -14,6 +14,10 @@ defmodule MWTClient.Sandbox.Monitor do
   restore guest headroom. All of it runs in a task, never in this process, and a tick that
   comes while one still runs is skipped.
 
+  When you ask (`reclaim/1`), it packs the VM's memory
+  (`MemoryControl.compact/1`) in a task of its own, one at a time, while
+  samples go on: they show the free memory coming back.
+
   CPU and network are rates between two samples, so the first sample after
   the VM starts has none. The last ten minutes are kept, in memory only,
   for the charts. After each sample, `snapshot/1` goes to the identity's
@@ -28,6 +32,8 @@ defmodule MWTClient.Sandbox.Monitor do
 
   use GenServer
 
+  require Logger
+
   alias MWTClient.Sandbox.{Disks, MemoryControl, Projects, Server, Sockets}
   alias MWTClient.Sandbox.Monitor.{Host, Sample}
   alias MWTClient.Sandbox.Server.State
@@ -40,7 +46,18 @@ defmodule MWTClient.Sandbox.Monitor do
           latest: Sample.t() | nil,
           history: [Sample.point()],
           error: String.t() | nil,
-          interval_ms: pos_integer()
+          interval_ms: pos_integer(),
+          compaction: compaction()
+        }
+
+  @typedoc """
+  Packing the VM's memory: whether it runs now, and the last time it ran
+  since the VM started, with how much was free in pieces before and why it
+  failed, or nil.
+  """
+  @type compaction :: %{
+          running: boolean(),
+          last: %{at: DateTime.t(), before: non_neg_integer(), error: String.t() | nil} | nil
         }
 
   def start_link(opts) do
@@ -68,7 +85,28 @@ defmodule MWTClient.Sandbox.Monitor do
     end
   end
 
-  defp empty, do: %{latest: nil, history: [], error: nil, interval_ms: @interval_ms}
+  defp empty,
+    do: %{
+      latest: nil,
+      history: [],
+      error: nil,
+      interval_ms: @interval_ms,
+      compaction: %{running: false, last: nil}
+    }
+
+  @doc """
+  Packs the VM's memory now, so this machine takes back what is free in it
+  in pieces (`MemoryControl.compact/1`). Refused while it already runs,
+  before the VM's first sample, and when the VM reports no free memory, as
+  packing would then give nothing back.
+  """
+  @spec reclaim(String.t()) :: :ok | {:error, :running | :vm_not_running | :not_reported}
+  def reclaim(username) do
+    case Store.whereis(__MODULE__, username) do
+      nil -> {:error, :vm_not_running}
+      pid -> GenServer.call(pid, :reclaim)
+    end
+  end
 
   @impl true
   def init(opts) do
@@ -81,7 +119,9 @@ defmodule MWTClient.Sandbox.Monitor do
       counters: nil,
       latest: nil,
       history: [],
-      error: nil
+      error: nil,
+      compacting: nil,
+      compacted: nil
     }
 
     # An interval timer, as the sandbox's own loops: a tick lost while the
@@ -96,6 +136,26 @@ defmodule MWTClient.Sandbox.Monitor do
 
   @impl true
   def handle_call(:snapshot, _from, state), do: {:reply, snapshot_of(state), state}
+
+  def handle_call(:reclaim, _from, state) do
+    cond do
+      state.compacting ->
+        {:reply, {:error, :running}, state}
+
+      is_nil(state.latest) ->
+        {:reply, {:error, :vm_not_running}, state}
+
+      is_nil(state.latest.memory.scattered) ->
+        {:reply, {:error, :not_reported}, state}
+
+      true ->
+        username = state.username
+        task = Task.Supervisor.async_nolink(@tasks, fn -> compact(username) end)
+        state = %{state | compacting: %{task: task, before: state.latest.memory.scattered}}
+        broadcast(state)
+        {:reply, :ok, state}
+    end
+  end
 
   @impl true
   def handle_info(:tick, %{task: nil} = state) do
@@ -116,7 +176,51 @@ defmodule MWTClient.Sandbox.Monitor do
      failed(%{state | task: nil}, "Reading the VM failed: " <> Exception.format_exit(reason))}
   end
 
+  def handle_info({ref, result}, %{compacting: %{task: %Task{ref: ref}}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, compacted(state, result)}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{compacting: %{task: %Task{ref: ref}}} = state
+      ) do
+    {:noreply, compacted(state, {:error, Exception.format_exit(reason)})}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp compacted(%{compacting: %{before: before}} = state, result) do
+    error =
+      case result do
+        :ok ->
+          nil
+
+        {:error, reason} when is_binary(reason) or reason == :vm_not_running ->
+          Projects.explain(reason)
+
+        {:error, reason} ->
+          inspect(reason)
+      end
+
+    if error do
+      Logger.warning("Packing the VM's memory failed: #{error}",
+        user: state.username,
+        system: :sandbox
+      )
+    else
+      Logger.info(
+        "Packed the VM's memory when asked: #{div(before, 1024 * 1024)} MiB was free in pieces",
+        user: state.username,
+        system: :sandbox
+      )
+    end
+
+    last = %{at: DateTime.utc_now() |> DateTime.truncate(:second), before: before, error: error}
+    state = %{state | compacting: nil, compacted: last}
+    broadcast(state)
+    state
+  end
 
   defp take(state, :skip), do: state
 
@@ -148,11 +252,12 @@ defmodule MWTClient.Sandbox.Monitor do
     state
   end
 
-  # A VM started again since the last sample is not compared with it.
+  # A VM started again since the last sample is not compared with it, nor
+  # is what was packed in the one before.
   defp since(%{started_at: started_at} = state, started_at), do: state
 
   defp since(state, started_at),
-    do: %{state | started_at: started_at, counters: nil}
+    do: %{state | started_at: started_at, counters: nil, compacted: nil}
 
   defp failed(%{error: text} = state, text), do: state
 
@@ -167,7 +272,8 @@ defmodule MWTClient.Sandbox.Monitor do
       latest: state.latest,
       history: state.history,
       error: state.error,
-      interval_ms: @interval_ms
+      interval_ms: @interval_ms,
+      compaction: %{running: state.compacting != nil, last: state.compacted}
     }
 
   defp broadcast(state) do
@@ -205,6 +311,18 @@ defmodule MWTClient.Sandbox.Monitor do
 
       nil ->
         :skip
+    end
+  end
+
+  defp compact(username) do
+    config = Application.get_env(:mwt_client, __MODULE__, [])
+
+    case vm(username) do
+      %{vm: %{status: :running} = vm} ->
+        with {:ok, guest} <- guest(username, vm, config), do: MemoryControl.compact(guest)
+
+      _stopped_or_restarting ->
+        {:error, :vm_not_running}
     end
   end
 

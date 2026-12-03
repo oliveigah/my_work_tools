@@ -8,9 +8,10 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   mawk. It prints sections, each after a line of its own (`@stat`,
   `@meminfo`, ...), and `@end` last, so output cut short shows. It prints
   only what is used: the `cpu` lines of `/proc/stat`, seven lines of
-  `/proc/meminfo`, and one short line per process, made in the guest from
-  `/proc/<pid>/stat`. A process's name there is in parentheses and may hold
-  spaces and `)`, so its other fields are those after the last `)`.
+  `/proc/meminfo`, `/proc/buddyinfo` (a line per memory zone), the free
+  page reporting order, and one short line per process, made in the guest
+  from `/proc/<pid>/stat`. A process's name there is in parentheses and may
+  hold spaces and `)`, so its other fields are those after the last `)`.
 
   Counters only grow, so CPU and network are differences between two
   readings (`build/2`): the first reading after a start has no rates.
@@ -22,6 +23,11 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
     * `memory` - as `free` counts it: `cache` is buffers, the page cache
       and reclaimable slab, less shared memory (which can't be dropped and
       so counts as used); `used` is the rest of what isn't free;
+    * `memory.scattered` - free memory in pieces smaller than the blocks
+      the VM reports free to this machine (`/proc/buddyinfo`, below the
+      kernel's `page_reporting_order`): free in the VM, yet held here until
+      it is packed (`MWTClient.Sandbox.MemoryControl.compact/1`). Nil when
+      the VM reports no free memory;
     * `host.cpu` - the share of one of this machine's cores the VM's
       processes here used, all of them together.
   """
@@ -31,6 +37,14 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   @top 8
 
   @type process :: %{pid: integer(), name: String.t(), cpu: float() | nil, rss: integer()}
+
+  @type memory :: %{
+          total: integer(),
+          used: integer(),
+          cache: integer(),
+          available: integer(),
+          scattered: integer() | nil
+        }
 
   @type disk :: %{
           name: :work | :home | :cache,
@@ -45,7 +59,7 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
           cpus: pos_integer(),
           cpu: float() | nil,
           load: {float(), float(), float()},
-          memory: %{total: integer(), used: integer(), cache: integer(), available: integer()},
+          memory: memory(),
           memory_control: map() | nil,
           disks: [disk()],
           network: %{
@@ -77,7 +91,7 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
           cpu_total: integer(),
           cpu_idle: integer(),
           load: {float(), float(), float()},
-          memory: %{total: integer(), used: integer(), cache: integer(), available: integer()},
+          memory: memory(),
           disks: [%{name: atom(), mount: String.t(), size: integer(), used: integer()}],
           rx: integer(),
           tx: integer(),
@@ -107,16 +121,20 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   @typedoc "What the next reading is compared with."
   @type counters :: map()
 
-  # `$1` is the folder /proc is in, so tests can use one of their own. The
-  # script's own processes are left out (`self`). utime and stime are
-  # printed as they are: mawk may print a large sum in exponent notation.
+  # `$1` is the folder /proc is in and `$2` the one /sys is in, so tests can
+  # use their own. The script's own processes are left out (`self`). utime
+  # and stime are printed as they are: mawk may print a large sum in
+  # exponent notation.
   @script ~S"""
   exec 2>/dev/null
   p=${1:-/proc}
+  s=${2:-/sys}
   echo @stat; grep '^cpu' "$p/stat"
   echo @uptime; cat "$p/uptime"
   echo @loadavg; cat "$p/loadavg"
   echo @meminfo; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem):' "$p/meminfo"
+  echo @buddy; cat "$p/buddyinfo"
+  echo @reporting; cat "$s/module/page_reporting/parameters/page_reporting_order"
   echo @net; tail -n +3 "$p/net/dev"
   echo @df; df -P -B1 /work /root /cache | tail -n +2
   echo @conf; getconf PAGESIZE; getconf CLK_TCK
@@ -139,8 +157,8 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   @mounts %{"/work" => :work, "/root" => :home, "/cache" => :cache}
 
   @doc """
-  The script that reads the VM, for `sh -c`. Its one argument is where
-  `/proc` is: `/proc` in the VM.
+  The script that reads the VM, for `sh -c`. Its arguments are where
+  `/proc` is and where `/sys` is: `/proc` and, left out, `/sys` in the VM.
   """
   @spec script() :: String.t()
   def script, do: @script
@@ -188,7 +206,14 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
       cpu_total: total,
       cpu_idle: idle,
       load: load(sections |> Map.fetch!("loadavg") |> hd()),
-      memory: memory(Map.fetch!(sections, "meminfo")),
+      memory:
+        sections
+        |> Map.fetch!("meminfo")
+        |> memory()
+        |> Map.put(
+          :scattered,
+          scattered(Map.get(sections, "buddy", []), Map.get(sections, "reporting", []), page_size)
+        ),
       disks: disks(Map.get(sections, "df", [])),
       rx: rx,
       tx: tx,
@@ -240,6 +265,21 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
       available: Map.get(kb, "MemAvailable", get.("MemFree"))
     }
   end
+
+  # A buddyinfo line is `Node 0, zone DMA32` and then how many free pieces
+  # of each order the zone has, a piece of order n being 2^n pages. The VM
+  # reports a free piece to this machine only from the reporting order up.
+  defp scattered([_ | _] = zones, [order], page_size) do
+    order = String.to_integer(String.trim(order))
+
+    for zone <- zones,
+        {count, n} <- zone |> String.split() |> Enum.drop(4) |> Enum.with_index(),
+        n < order,
+        reduce: 0,
+        do: (sum -> sum + String.to_integer(count) * Bitwise.bsl(page_size, n))
+  end
+
+  defp scattered(_zones, _reporting, _page_size), do: nil
 
   # Received bytes are the first number after the name, sent the ninth.
   defp network(lines) do

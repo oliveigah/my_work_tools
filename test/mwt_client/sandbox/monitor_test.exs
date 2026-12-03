@@ -36,7 +36,9 @@ defmodule MWTClient.Sandbox.MonitorTest do
 
   @moduletag :tmp_dir
 
-  defp output(busy, uptime) do
+  # 256 free pages of 4 KiB in pieces the VM doesn't report: 1 MiB, when
+  # the VM reports free memory at all (`reporting`, its order).
+  defp output(busy, uptime, reporting \\ "9") do
     """
     @stat
     cpu  #{busy} 0 0 #{10_000 - busy + uptime * 100} 0 0 0 0 0 0
@@ -53,6 +55,10 @@ defmodule MWTClient.Sandbox.MonitorTest do
     Cached:           200000 kB
     Shmem:                 0 kB
     SReclaimable:          0 kB
+    @buddy
+    Node 0, zone   Movable    256    0    0    0    0    0    0    0    0    0    8
+    @reporting
+    #{reporting}
     @net
       eth0: #{uptime * 10} 0 0 0 0 0 0 0 #{uptime * 20} 0 0 0 0 0 0 0
     @df
@@ -96,12 +102,28 @@ defmodule MWTClient.Sandbox.MonitorTest do
     end
   end
 
+  # Waits for packing to end, then for the monitor to take its result.
+  defp compacted(monitor) do
+    case :sys.get_state(monitor) do
+      %{compacting: %{task: %Task{pid: pid}}} ->
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+        :sys.get_state(monitor)
+
+      state ->
+        state
+    end
+  end
+
+  @compact ["sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"]
+
   test "is empty at first, and for a locked identity", %{username: username} do
     assert Monitor.snapshot(username) == %{
              latest: nil,
              history: [],
              error: nil,
-             interval_ms: 5_000
+             interval_ms: 5_000,
+             compaction: %{running: false, last: nil}
            }
 
     assert Monitor.snapshot("nobody-unlocked").latest == nil
@@ -139,8 +161,71 @@ defmodule MWTClient.Sandbox.MonitorTest do
              latest: second,
              history: [one, two],
              error: nil,
-             interval_ms: 5_000
+             interval_ms: 5_000,
+             compaction: %{running: false, last: nil}
            }
+  end
+
+  test "packs the VM's memory when asked, one at a time, while samples go on",
+       %{username: username, monitor: monitor} do
+    assert Monitor.reclaim(username) == {:error, :vm_not_running}
+
+    vm(username, :running)
+    sample(monitor, {:ok, output(1_000, 100)})
+    assert_received {:sandbox_monitor, %{latest: %{memory: %{scattered: 1_048_576}}}}
+
+    assert Monitor.reclaim(username) == :ok
+    assert_receive {:exec, task, @compact}
+    assert_received {:sandbox_monitor, %{compaction: %{running: true, last: nil}}}
+    assert Monitor.reclaim(username) == {:error, :running}
+
+    sample(monitor, {:ok, output(1_250, 105)})
+    assert %{latest: %{cpu: 50.0}} = Monitor.snapshot(username)
+
+    send(task, {:answer, {:ok, ""}})
+    compacted(monitor)
+
+    assert_received {:sandbox_monitor,
+                     %{compaction: %{running: false, last: %{before: 1_048_576, error: nil}}}}
+
+    assert %{compaction: %{last: %{at: %DateTime{}}}} = Monitor.snapshot(username)
+
+    # Once done, it can be asked again.
+    assert Monitor.reclaim(username) == :ok
+    assert_receive {:exec, task, @compact}
+    send(task, {:answer, {:ok, ""}})
+    compacted(monitor)
+  end
+
+  test "isn't asked to pack a VM that reports no free memory",
+       %{username: username, monitor: monitor} do
+    vm(username, :running)
+    sample(monitor, {:ok, output(1_000, 100, "")})
+
+    assert %{latest: %{memory: %{scattered: nil}}} = Monitor.snapshot(username)
+    assert Monitor.reclaim(username) == {:error, :not_reported}
+    refute_received {:exec, _, @compact}
+  end
+
+  test "a failure to pack is kept, until the VM starts again",
+       %{username: username, monitor: monitor} do
+    vm(username, :running)
+    sample(monitor, {:ok, output(1_000, 100)})
+
+    assert Monitor.reclaim(username) == :ok
+    assert_receive {:exec, task, @compact}
+    send(task, {:answer, {:error, "sh: can't create /proc/sys/vm/compact_memory", 1}})
+    compacted(monitor)
+
+    assert %{compaction: %{running: false, last: %{error: "sh: can't create" <> _}}} =
+             Monitor.snapshot(username)
+
+    sample(monitor, {:ok, output(1_250, 105)})
+    assert %{compaction: %{last: %{error: "sh: " <> _}}} = Monitor.snapshot(username)
+
+    vm(username, :running, DateTime.add(@started, 3_600))
+    sample(monitor, {:ok, output(1_500, 110)})
+    assert %{compaction: %{running: false, last: nil}} = Monitor.snapshot(username)
   end
 
   test "a VM started again starts its rates again", %{username: username, monitor: monitor} do

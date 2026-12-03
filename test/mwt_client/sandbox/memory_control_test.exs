@@ -102,4 +102,29 @@ defmodule MWTClient.Sandbox.MemoryControlTest do
     assert Enum.chunk_every(args, 2, 1, :discard) |> Enum.member?(["--memory", "4G"])
     assert Enum.chunk_every(args, 2, 1, :discard) |> Enum.member?(["--max-memory", "24G"])
   end
+
+  test "compact asks the guest's kernel to pack its memory, and says why it couldn't" do
+    test = self()
+
+    guest = fn answer ->
+      %{
+        exec: fn words ->
+          send(test, {:exec, words})
+          answer
+        end
+      }
+    end
+
+    assert MemoryControl.compact(guest.({:ok, ""})) == :ok
+    assert_received {:exec, ["sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"]}
+
+    # msb says how the command failed, and with what exit status.
+    failed = guest.({:error, "sh: can't create /proc/sys/vm/compact_memory", 1})
+
+    assert MemoryControl.compact(failed) ==
+             {:error, "sh: can't create /proc/sys/vm/compact_memory"}
+
+    assert MemoryControl.compact(guest.({:error, "msb exec took longer than 300 s"})) ==
+             {:error, "msb exec took longer than 300 s"}
+  end
 end

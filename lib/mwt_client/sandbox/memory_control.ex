@@ -14,6 +14,14 @@ defmodule MWTClient.Sandbox.MemoryControl do
   larger than the available headroom can still exhaust the guest before
   another sample. The configured ceiling is not a promise that all of it
   is always available when the host also needs memory.
+
+  Free memory also comes back without a resize: the VM's balloon reports
+  free blocks (2 MiB, the kernel's `page_reporting_order`), and the VMM
+  drops them here. Free memory in smaller pieces, between pages still in
+  use, is never reported and stays held here: after a big build, that can
+  be most of what the VM freed. `compact/1` packs the guest's pages together,
+  so those pieces become whole blocks that are reported. It runs only when
+  you ask, from the monitor (`MWTClient.Sandbox.Monitor.reclaim/1`).
   """
 
   require Logger
@@ -140,6 +148,22 @@ defmodule MWTClient.Sandbox.MemoryControl do
 
           Map.put(limits, :error, reason)
       end
+    end
+  end
+
+  @doc """
+  Packs the guest's memory (`/proc/sys/vm/compact_memory`), so its free
+  pieces become whole blocks the VM reports free and this machine takes
+  back within seconds. The VM keeps its size and its file cache; its
+  programs may pause briefly while their pages move. Returns when the
+  guest's kernel is done: seconds for gigabytes.
+  """
+  @spec compact(%{exec: ([String.t()] -> term())}) :: :ok | {:error, term()}
+  def compact(guest) do
+    case guest.exec.(["sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"]) do
+      {:ok, _output} -> :ok
+      {:error, reason, _status} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
     end
   end
 

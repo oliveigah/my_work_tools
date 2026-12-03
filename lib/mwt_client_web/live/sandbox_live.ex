@@ -2884,6 +2884,20 @@ defmodule MWTClientWeb.SandboxLive do
   def handle_event("monitor_by", %{"by" => by}, socket),
     do: {:noreply, assign(socket, :monitor_by, if(by == "memory", do: :memory, else: :cpu))}
 
+  # The monitor shows it running, and what came of it, in its next snapshot.
+  def handle_event("reclaim_memory", _params, socket) do
+    case Monitor.reclaim(socket.assigns.username) do
+      :ok ->
+        {:noreply, socket}
+
+      {:error, reason} ->
+        {:noreply,
+         put_notice(socket, :warning, "The VM's memory wasn't packed",
+           body: reclaim_refused(reason)
+         )}
+    end
+  end
+
   def handle_event("forget_project", %{"name" => name}, socket) do
     socket =
       case Projects.forget(socket.assigns.username, name) do
@@ -3411,6 +3425,12 @@ defmodule MWTClientWeb.SandboxLive do
        end)
      end)}
   end
+
+  defp reclaim_refused(:running), do: "It is being packed already."
+  defp reclaim_refused(:vm_not_running), do: "The VM isn't running, or hasn't been measured yet."
+
+  defp reclaim_refused(:not_reported),
+    do: "This VM's kernel doesn't report free memory, so packing it would give nothing back."
 
   defp schedule_activity(socket) do
     if socket.private[:activity_tick] do

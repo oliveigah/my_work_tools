@@ -243,6 +243,13 @@ network card, which msb doesn't offer.
 - **MWT owns the VM's life.** It creates, starts and stops the VM, which
   stops when MWT quits or locks. Servers on ports 4100 to 4199 in the VM
   open on your machine by themselves.
+- **The VM's RAM is a ceiling, lent back.** The VM boots with at most
+  4 GiB; `MemoryControl` plugs more (virtio-mem) while your machine can
+  spare it, and unplugs it under pressure. Without a resize, free memory
+  comes back only as the VM's balloon reports it: whole 2 MiB blocks.
+  What is free in smaller pieces, between pages still in use, stays held
+  here until the VM's pages are packed (`compact_memory`), which runs only
+  when you ask, from the monitor. No command clears the VM's cache.
 - **A page the VM opens, opens here once you allow it.** The VM's
   `BROWSER` and `xdg-open` lead to `mwt open`, so a program that opens a
   browser asks with or without an agent at work: a login Zed's agent
