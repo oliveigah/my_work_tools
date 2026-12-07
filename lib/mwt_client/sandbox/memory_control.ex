@@ -8,7 +8,7 @@ defmodule MWTClient.Sandbox.MemoryControl do
   shrinkage; guest demand takes priority over further shrinking. Targets
   leave working memory and headroom in the guest, change in bounded steps,
   and wait for the guest's total to follow a shrink before asking for more.
-  No cache-clearing commands run in the guest.
+  Balancing runs no cache-clearing commands in the guest.
 
   Hotplug is asynchronous, not emergency balloon deflation. An allocation
   larger than the available headroom can still exhaust the guest before
@@ -19,9 +19,11 @@ defmodule MWTClient.Sandbox.MemoryControl do
   free blocks (2 MiB, the kernel's `page_reporting_order`), and the VMM
   drops them here. Free memory in smaller pieces, between pages still in
   use, is never reported and stays held here: after a big build, that can
-  be most of what the VM freed. `compact/1` packs the guest's pages together,
-  so those pieces become whole blocks that are reported. It runs only when
-  you ask, from the monitor (`MWTClient.Sandbox.Monitor.reclaim/1`).
+  be most of what the VM freed. So does the guest's file cache, often a
+  second copy of what this machine caches of the VM's disks (msb opens
+  them without direct I/O). `reclaim/1` frees the guest's cold cache, then
+  packs its pages together, so both come back as whole blocks. It runs
+  only when you ask, from the monitor (`MWTClient.Sandbox.Monitor.reclaim/1`).
   """
 
   require Logger
@@ -151,19 +153,65 @@ defmodule MWTClient.Sandbox.MemoryControl do
     end
   end
 
-  @doc """
-  Packs the guest's memory (`/proc/sys/vm/compact_memory`), so its free
-  pieces become whole blocks the VM reports free and this machine takes
-  back within seconds. The VM keeps its size and its file cache; its
-  programs may pause briefly while their pages move. Returns when the
-  guest's kernel is done: seconds for gigabytes.
+  # `$1` is the folder /proc is in and `$2` the one /sys is in, so tests can
+  # use their own. The cache is buffers, the page cache and reclaimable
+  # slab, as the monitor counts it; the shared memory in the page cache is
+  # freed by neither step, so it cancels out of the difference.
+  # memory.reclaim frees what it can and says so (EAGAIN) when that is less
+  # than asked: packing runs anyway. The last line is the cache before and
+  # after, in KiB.
+  @reclaim ~S"""
+  p=${1:-/proc}
+  s=${2:-/sys}
+  cache() {
+    awk '$1 == "Buffers:" || $1 == "Cached:" || $1 == "SReclaimable:" { kb += $2 }
+      END { print kb + 0 }' "$p/meminfo"
+  }
+  before=$(cache)
+  cold=$(awk '$1 == "Inactive(file):" { print $2 + 0 }' "$p/meminfo")
+  [ "${cold:-0}" -gt 0 ] && { echo "${cold}K" > "$s/fs/cgroup/memory.reclaim"; } 2>/dev/null
+  echo 1 > "$p/sys/vm/compact_memory" || exit 1
+  echo "$before $(cache)"
   """
-  @spec compact(%{exec: ([String.t()] -> term())}) :: :ok | {:error, term()}
-  def compact(guest) do
-    case guest.exec.(["sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"]) do
-      {:ok, _output} -> :ok
+
+  @doc "The script `reclaim/1` runs in the guest, for `sh -c`."
+  @spec reclaim_script() :: String.t()
+  def reclaim_script, do: @reclaim
+
+  @doc """
+  Gives this machine back what the guest holds and doesn't use. First the
+  guest's kernel frees its cold file cache: as much as its inactive list
+  holds, least recently used first, as memory pressure would
+  (`memory.reclaim` of its root cgroup; the guest has no swap, so only
+  cache goes). The cache in use stays. Then it packs the guest's pages
+  (`/proc/sys/vm/compact_memory`), so free pieces become whole blocks the VM
+  reports free, which this machine takes back within seconds.
+
+  The VM keeps its size. Files whose cache was freed are read again when
+  needed, mostly from this machine's own cache; programs may pause briefly
+  while their pages move. Returns how much cache was freed, in bytes, when
+  the guest's kernel is done: seconds for gigabytes.
+  """
+  @spec reclaim(%{exec: ([String.t()] -> term())}) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def reclaim(guest) do
+    case guest.exec.(["sh", "-c", @reclaim, "mwt-reclaim"]) do
+      {:ok, output} -> freed(output)
       {:error, reason, _status} -> {:error, reason}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp freed(output) do
+    with [line | _] <- output |> String.split("\n", trim: true) |> Enum.reverse(),
+         [before, now] <- String.split(line),
+         {before, ""} <- Integer.parse(before),
+         {now, ""} <- Integer.parse(now) do
+      {:ok, max(before - now, 0) * 1024}
+    else
+      _ ->
+        {:error,
+         "The VM's answer came back in a shape MWT can't read: " <> String.slice(output, 0, 200)}
     end
   end
 

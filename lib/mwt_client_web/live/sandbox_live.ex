@@ -2892,7 +2892,7 @@ defmodule MWTClientWeb.SandboxLive do
 
       {:error, reason} ->
         {:noreply,
-         put_notice(socket, :warning, "The VM's memory wasn't packed",
+         put_notice(socket, :warning, "The VM's memory wasn't returned",
            body: reclaim_refused(reason)
          )}
     end
@@ -3426,11 +3426,11 @@ defmodule MWTClientWeb.SandboxLive do
      end)}
   end
 
-  defp reclaim_refused(:running), do: "It is being packed already."
+  defp reclaim_refused(:running), do: "It is being returned already."
   defp reclaim_refused(:vm_not_running), do: "The VM isn't running, or hasn't been measured yet."
 
   defp reclaim_refused(:not_reported),
-    do: "This VM's kernel doesn't report free memory, so packing it would give nothing back."
+    do: "This VM's kernel doesn't report free memory, so nothing freed in it would come back."
 
   defp schedule_activity(socket) do
     if socket.private[:activity_tick] do

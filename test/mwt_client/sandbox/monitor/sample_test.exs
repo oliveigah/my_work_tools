@@ -45,6 +45,7 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
     Cached:          1200000 kB
     Shmem:            200000 kB
     SReclaimable:     100000 kB
+    Inactive(file):   600000 kB
     @buddy
     #{Enum.join(o.buddy, "\n")}
     @reporting
@@ -112,6 +113,8 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
       assert memory.total == 4_000_000 * kib
       assert memory.available == 2_500_000 * kib
       assert memory.used + memory.cache + 1_000_000 * kib == memory.total
+      # The cache the VM hasn't used lately: its kernel's inactive list.
+      assert memory.cold == 600_000 * kib
     end
 
     test "counts what is free in pieces smaller than the VM reports free" do
@@ -182,6 +185,7 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
       Active:           900000 kB
       Shmem:             20480 kB
       ShmemHugePages:        0 kB
+      Inactive(file):   300000 kB
       SReclaimable:      51200 kB
       SUnreclaim:        30000 kB
       """)
@@ -228,6 +232,7 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
       assert {guest.rx, guest.tx} == {4_362_721, 189_390_732}
       assert guest.memory.total == 2_048_000 * 1024
       assert guest.memory.cache == (10_240 + 409_600 + 51_200 - 20_480) * 1024
+      assert guest.memory.cold == 300_000 * 1024
 
       # The shell's glob sorts by locale (en_US puts 11/ before 1/).
       page = guest.processes |> Enum.find(&(&1.pid == 1)) |> Map.fetch!(:rss) |> div(737)

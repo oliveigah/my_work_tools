@@ -125,34 +125,42 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
     assert text.("#vm-memory-control") =~ "Restart the VM"
   end
 
-  defp with_scattered(scattered) do
+  defp with_scattered(scattered, cold \\ 2 * @gib) do
     sample(%{
       memory: %{
         total: 24 * @gib,
         used: 3 * @gib,
         cache: div(@gib, 2),
         available: 20 * @gib,
-        scattered: scattered
+        scattered: scattered,
+        cold: cold
       }
     })
   end
 
-  defp packing(running, last) do
+  defp reclaiming(running, last) do
     (3 * @gib)
     |> with_scattered()
     |> snapshot()
-    |> Map.put(:compaction, %{running: running, last: last})
+    |> Map.put(:reclaim, %{running: running, last: last})
   end
 
-  describe "returning what is free in the VM" do
-    test "says how much is free in pieces, under what the VM holds here, beside the button" do
+  describe "giving back what the VM doesn't use" do
+    test "says what is free and what is cold cache, under what the VM holds here, beside the button" do
       {page, text} = card(monitor: snapshot(with_scattered(3 * @gib)), vm: %{status: :running})
 
-      assert text.("#vm-host #vm-scattered") =~ "3.0 GB of it free in the VM"
+      assert text.("#vm-host #vm-scattered") =~ "Of it: 3.0 GB free in the VM, 2.0 GB cold cache"
       assert text.("#vm-reclaim") =~ "Return it"
       assert LazyHTML.query(page, "#vm-reclaim[disabled]") |> Enum.count() == 0
       assert LazyHTML.query(page, "#vm-reclaimed") |> Enum.count() == 0
       assert text.("#vm-host-help") =~ "whole 2 MiB blocks"
+      assert text.("#vm-host-help") =~ "The cache in use stays"
+
+      # A sample that doesn't know the cold cache says only what is free.
+      {_page, text} =
+        card(monitor: snapshot(with_scattered(3 * @gib, nil)), vm: %{status: :running})
+
+      refute text.("#vm-scattered") =~ "cold cache"
     end
 
     test "has no button when the VM reports no free memory" do
@@ -160,25 +168,34 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
       assert LazyHTML.query(page, "#vm-reclaim") |> Enum.count() == 0
       assert LazyHTML.query(page, "#vm-scattered") |> Enum.count() == 0
 
-      # A snapshot from before there was packing reads the same.
+      # A snapshot from before the button existed reads the same.
       {page, _text} = card(monitor: snapshot(sample()), vm: %{status: :running})
       assert LazyHTML.query(page, "#vm-reclaim") |> Enum.count() == 0
     end
 
-    test "while it packs the button waits; then it says what was free before, or why it failed" do
-      {page, text} = card(monitor: packing(true, nil), vm: %{status: :running})
+    test "while it runs the button waits; then it says what it gave back, or why it failed" do
+      {page, text} = card(monitor: reclaiming(true, nil), vm: %{status: :running})
       assert LazyHTML.query(page, "#vm-reclaim[disabled]") |> Enum.count() == 1
       assert text.("#vm-reclaim") =~ "Returning…"
 
-      done = %{at: DateTime.add(@until, -120, :second), before: 9 * @gib, error: nil}
-      {page, text} = card(monitor: packing(false, done), vm: %{status: :running})
+      done = %{
+        at: DateTime.add(@until, -120, :second),
+        scattered: 9 * @gib,
+        cache: 6 * @gib,
+        error: nil
+      }
+
+      {page, text} = card(monitor: reclaiming(false, done), vm: %{status: :running})
       assert LazyHTML.query(page, "#vm-reclaim[disabled]") |> Enum.count() == 0
-      assert text.("#vm-reclaimed") =~ "Packed 2 min ago, with 9.0 GB free in pieces before"
+
+      assert text.("#vm-reclaimed") =~
+               "Returned 2 min ago: 6.0 GB of cold cache and 9.0 GB free in pieces"
+
       assert LazyHTML.query(page, "#vm-host-warning") |> Enum.count() == 0
 
-      failed = %{done | error: "sh: can't create /proc/sys/vm/compact_memory"}
-      {page, text} = card(monitor: packing(false, failed), vm: %{status: :running})
-      assert text.("#vm-reclaimed") =~ "Packing failed: sh: can't create"
+      failed = %{done | cache: nil, error: "mwt-reclaim: 10: cannot create compact_memory"}
+      {page, text} = card(monitor: reclaiming(false, failed), vm: %{status: :running})
+      assert text.("#vm-reclaimed") =~ "Returning failed: mwt-reclaim: 10: cannot create"
       assert LazyHTML.query(page, "#vm-host-warning") |> Enum.count() == 1
     end
   end
@@ -199,7 +216,8 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
   describe "on the sandbox page" do
     setup %{conn: conn}, do: sign_in(conn)
 
-    # What the monitor's script prints in a VM with 1 MiB free in pieces.
+    # What the monitor's script prints in a VM with 1 MiB free in pieces
+    # and 2 MiB of cold cache.
     @reading """
     @stat
     cpu  100 0 0 900 0 0 0 0 0 0
@@ -212,6 +230,7 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
     MemTotal:        1000000 kB
     MemFree:          500000 kB
     MemAvailable:     800000 kB
+    Inactive(file):     2048 kB
     @buddy
     Node 0, zone   Movable    256    0    0    0    0    0    0    0    0    0    8
     @reporting
@@ -223,10 +242,10 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
     @end
     """
 
-    @compact ["sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"]
+    @reclaim ["sh", "-c", MWTClient.Sandbox.MemoryControl.reclaim_script(), "mwt-reclaim"]
 
-    # Waits for the monitor's task, sampling or packing, then for the monitor
-    # to take its result.
+    # Waits for the monitor's task, sampling or giving memory back, then for
+    # the monitor to take its result.
     defp settle(monitor, key) do
       state = :sys.get_state(monitor)
 
@@ -243,7 +262,7 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
       :sys.get_state(monitor)
     end
 
-    test "the button packs the VM's memory, and the tile follows it",
+    test "the button gives back what the VM doesn't use, and the tile follows it",
          %{conn: conn, username: username} do
       test = self()
 
@@ -252,8 +271,8 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
           ["sh", "-c", _script, "mwt-monitor", "/proc"] ->
             {:ok, @reading}
 
-          @compact ->
-            send(test, {:compact, self()})
+          @reclaim ->
+            send(test, {:reclaim, self()})
 
             receive do
               {:answer, answer} -> answer
@@ -280,17 +299,28 @@ defmodule MWTClientWeb.SandboxMonitorLiveTest do
       settle(monitor, :task)
 
       {:ok, view, _html} = live(conn, ~p"/tools/sandbox")
-      assert has_element?(view, "#vm-scattered", "1.0 MB of it free in the VM")
+
+      assert has_element?(
+               view,
+               "#vm-scattered",
+               "Of it: 1.0 MB free in the VM, 2.0 MB cold cache"
+             )
 
       view |> element("#vm-reclaim") |> render_click()
-      assert_receive {:compact, task}
+      assert_receive {:reclaim, task}
       assert has_element?(view, "#vm-reclaim[disabled]", "Returning…")
 
-      send(task, {:answer, {:ok, ""}})
-      settle(monitor, :compacting)
+      # The guest's cache, in KiB, before and after: 2 MiB freed.
+      send(task, {:answer, {:ok, "3072 1024\n"}})
+      settle(monitor, :reclaiming)
 
       refute has_element?(view, "#vm-reclaim[disabled]")
-      assert has_element?(view, "#vm-reclaimed", "1.0 MB free in pieces before")
+
+      assert has_element?(
+               view,
+               "#vm-reclaimed",
+               "2.0 MB of cold cache and 1.0 MB free in pieces"
+             )
     end
   end
 end

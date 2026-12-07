@@ -248,8 +248,11 @@ network card, which msb doesn't offer.
   spare it, and unplugs it under pressure. Without a resize, free memory
   comes back only as the VM's balloon reports it: whole 2 MiB blocks.
   What is free in smaller pieces, between pages still in use, stays held
-  here until the VM's pages are packed (`compact_memory`), which runs only
-  when you ask, from the monitor. No command clears the VM's cache.
+  here, and so does the VM's file cache, often a second copy of what your
+  machine caches of the VM's disks. When you ask, from the monitor, the
+  VM's kernel frees its cold cache, least recently used first
+  (`memory.reclaim`), then packs its pages (`compact_memory`), so both
+  come back. Nothing else clears the VM's cache.
 - **A page the VM opens, opens here once you allow it.** The VM's
   `BROWSER` and `xdg-open` lead to `mwt open`, so a program that opens a
   browser asks with or without an agent at work: a login Zed's agent

@@ -102,10 +102,10 @@ defmodule MWTClient.Sandbox.MonitorTest do
     end
   end
 
-  # Waits for packing to end, then for the monitor to take its result.
-  defp compacted(monitor) do
+  # Waits for giving memory back to end, then for the monitor to take its result.
+  defp reclaimed(monitor) do
     case :sys.get_state(monitor) do
-      %{compacting: %{task: %Task{pid: pid}}} ->
+      %{reclaiming: %{task: %Task{pid: pid}}} ->
         ref = Process.monitor(pid)
         assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
         :sys.get_state(monitor)
@@ -115,7 +115,7 @@ defmodule MWTClient.Sandbox.MonitorTest do
     end
   end
 
-  @compact ["sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"]
+  @reclaim ["sh", "-c", MWTClient.Sandbox.MemoryControl.reclaim_script(), "mwt-reclaim"]
 
   test "is empty at first, and for a locked identity", %{username: username} do
     assert Monitor.snapshot(username) == %{
@@ -123,7 +123,7 @@ defmodule MWTClient.Sandbox.MonitorTest do
              history: [],
              error: nil,
              interval_ms: 5_000,
-             compaction: %{running: false, last: nil}
+             reclaim: %{running: false, last: nil}
            }
 
     assert Monitor.snapshot("nobody-unlocked").latest == nil
@@ -162,11 +162,11 @@ defmodule MWTClient.Sandbox.MonitorTest do
              history: [one, two],
              error: nil,
              interval_ms: 5_000,
-             compaction: %{running: false, last: nil}
+             reclaim: %{running: false, last: nil}
            }
   end
 
-  test "packs the VM's memory when asked, one at a time, while samples go on",
+  test "gives memory back when asked, one at a time, while samples go on",
        %{username: username, monitor: monitor} do
     assert Monitor.reclaim(username) == {:error, :vm_not_running}
 
@@ -175,57 +175,69 @@ defmodule MWTClient.Sandbox.MonitorTest do
     assert_received {:sandbox_monitor, %{latest: %{memory: %{scattered: 1_048_576}}}}
 
     assert Monitor.reclaim(username) == :ok
-    assert_receive {:exec, task, @compact}
-    assert_received {:sandbox_monitor, %{compaction: %{running: true, last: nil}}}
+    assert_receive {:exec, task, @reclaim}
+    assert_received {:sandbox_monitor, %{reclaim: %{running: true, last: nil}}}
     assert Monitor.reclaim(username) == {:error, :running}
 
     sample(monitor, {:ok, output(1_250, 105)})
     assert %{latest: %{cpu: 50.0}} = Monitor.snapshot(username)
 
-    send(task, {:answer, {:ok, ""}})
-    compacted(monitor)
+    # The guest's cache, in KiB, before and after.
+    send(task, {:answer, {:ok, "9000 5000\n"}})
+    reclaimed(monitor)
 
     assert_received {:sandbox_monitor,
-                     %{compaction: %{running: false, last: %{before: 1_048_576, error: nil}}}}
+                     %{
+                       reclaim: %{
+                         running: false,
+                         last: %{scattered: 1_048_576, cache: 4_096_000, error: nil}
+                       }
+                     }}
 
-    assert %{compaction: %{last: %{at: %DateTime{}}}} = Monitor.snapshot(username)
+    assert %{reclaim: %{last: %{at: %DateTime{}}}} = Monitor.snapshot(username)
 
     # Once done, it can be asked again.
     assert Monitor.reclaim(username) == :ok
-    assert_receive {:exec, task, @compact}
-    send(task, {:answer, {:ok, ""}})
-    compacted(monitor)
+    assert_receive {:exec, task, @reclaim}
+    send(task, {:answer, {:ok, "5000 5000\n"}})
+    reclaimed(monitor)
+    assert %{reclaim: %{last: %{cache: 0}}} = Monitor.snapshot(username)
   end
 
-  test "isn't asked to pack a VM that reports no free memory",
+  test "isn't asked to give back memory from a VM that reports no free memory",
        %{username: username, monitor: monitor} do
     vm(username, :running)
     sample(monitor, {:ok, output(1_000, 100, "")})
 
     assert %{latest: %{memory: %{scattered: nil}}} = Monitor.snapshot(username)
     assert Monitor.reclaim(username) == {:error, :not_reported}
-    refute_received {:exec, _, @compact}
+    refute_received {:exec, _, @reclaim}
   end
 
-  test "a failure to pack is kept, until the VM starts again",
+  test "a failure to give memory back is kept, until the VM starts again",
        %{username: username, monitor: monitor} do
     vm(username, :running)
     sample(monitor, {:ok, output(1_000, 100)})
 
     assert Monitor.reclaim(username) == :ok
-    assert_receive {:exec, task, @compact}
-    send(task, {:answer, {:error, "sh: can't create /proc/sys/vm/compact_memory", 1}})
-    compacted(monitor)
+    assert_receive {:exec, task, @reclaim}
 
-    assert %{compaction: %{running: false, last: %{error: "sh: can't create" <> _}}} =
+    send(
+      task,
+      {:answer, {:error, "mwt-reclaim: 10: cannot create /proc/sys/vm/compact_memory", 1}}
+    )
+
+    reclaimed(monitor)
+
+    assert %{reclaim: %{running: false, last: %{cache: nil, error: "mwt-reclaim: " <> _}}} =
              Monitor.snapshot(username)
 
     sample(monitor, {:ok, output(1_250, 105)})
-    assert %{compaction: %{last: %{error: "sh: " <> _}}} = Monitor.snapshot(username)
+    assert %{reclaim: %{last: %{error: "mwt-reclaim: " <> _}}} = Monitor.snapshot(username)
 
     vm(username, :running, DateTime.add(@started, 3_600))
     sample(monitor, {:ok, output(1_500, 110)})
-    assert %{compaction: %{running: false, last: nil}} = Monitor.snapshot(username)
+    assert %{reclaim: %{running: false, last: nil}} = Monitor.snapshot(username)
   end
 
   test "a VM started again starts its rates again", %{username: username, monitor: monitor} do

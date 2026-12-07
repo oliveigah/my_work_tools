@@ -7,7 +7,7 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   The script (`script/0`) is plain `sh` and POSIX awk, for the guest's
   mawk. It prints sections, each after a line of its own (`@stat`,
   `@meminfo`, ...), and `@end` last, so output cut short shows. It prints
-  only what is used: the `cpu` lines of `/proc/stat`, seven lines of
+  only what is used: the `cpu` lines of `/proc/stat`, eight lines of
   `/proc/meminfo`, `/proc/buddyinfo` (a line per memory zone), the free
   page reporting order, and one short line per process, made in the guest
   from `/proc/<pid>/stat`. A process's name there is in parentheses and may
@@ -26,8 +26,11 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
     * `memory.scattered` - free memory in pieces smaller than the blocks
       the VM reports free to this machine (`/proc/buddyinfo`, below the
       kernel's `page_reporting_order`): free in the VM, yet held here until
-      it is packed (`MWTClient.Sandbox.MemoryControl.compact/1`). Nil when
+      it is packed (`MWTClient.Sandbox.MemoryControl.reclaim/1`). Nil when
       the VM reports no free memory;
+    * `memory.cold` - the file cache the VM hasn't used lately (its
+      kernel's inactive list, `Inactive(file)`), which
+      `MWTClient.Sandbox.MemoryControl.reclaim/1` frees; nil when unknown;
     * `host.cpu` - the share of one of this machine's cores the VM's
       processes here used, all of them together.
   """
@@ -43,7 +46,8 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
           used: integer(),
           cache: integer(),
           available: integer(),
-          scattered: integer() | nil
+          scattered: integer() | nil,
+          cold: integer() | nil
         }
 
   @type disk :: %{
@@ -132,7 +136,7 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   echo @stat; grep '^cpu' "$p/stat"
   echo @uptime; cat "$p/uptime"
   echo @loadavg; cat "$p/loadavg"
-  echo @meminfo; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem):' "$p/meminfo"
+  echo @meminfo; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|Inactive\(file\)):' "$p/meminfo"
   echo @buddy; cat "$p/buddyinfo"
   echo @reporting; cat "$s/module/page_reporting/parameters/page_reporting_order"
   echo @net; tail -n +3 "$p/net/dev"
@@ -262,7 +266,8 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
       total: total,
       used: max(total - get.("MemFree") - cache, 0),
       cache: max(cache, 0),
-      available: Map.get(kb, "MemAvailable", get.("MemFree"))
+      available: Map.get(kb, "MemAvailable", get.("MemFree")),
+      cold: Map.get(kb, "Inactive(file)")
     }
   end
 
