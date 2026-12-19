@@ -26,10 +26,12 @@ defmodule MWTClient.Sandbox.Server.Machine do
     Inbox,
     Memory,
     MemoryControl,
+    Monitor,
     Msb,
     NestedVirt,
     Projects,
     Settings,
+    Sockets,
     VM,
     Workspace
   }
@@ -43,6 +45,8 @@ defmodule MWTClient.Sandbox.Server.Machine do
   # What stopping takes at most on MWT's way out: the server's room to stop
   # (`MWTClient.Sandbox.Server.child_spec/1`), less saving its state first.
   @shut_down_ms 25_000
+  # Where the VM's recorder (`priv/sandbox/mwt-recorder`) keeps each boot.
+  @boots "/cache/mwt/boots"
 
   @doc """
   The launcher Zed's SSH config names; a failure only matters there. A
@@ -714,7 +718,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
   # per message.
   defp log_checked(was, vm) do
     cond do
-      was.status == :running and vm.status != :running and is_nil(was.busy) ->
+      stopped_by_itself?(was, vm) ->
         ran = was.started_at && DateTime.diff(State.now(), was.started_at, :second)
         Logger.warning("VM #{vm.name} stopped without MWT stopping it, after #{ran} s")
 
@@ -727,6 +731,48 @@ defmodule MWTClient.Sandbox.Server.Machine do
       true ->
         :ok
     end
+  end
+
+  defp stopped_by_itself?(was, vm),
+    do: was.status == :running and vm.status != :running and is_nil(was.busy)
+
+  # A VM that stopped without MWT stopping it: a crash, its kernel's panic
+  # or its process ended here. Nothing in the VM outlives it but its disks,
+  # so the event says what MWT saw of its last minutes, while the monitor
+  # still has them, and where the rest of its record is.
+  defp log_stopped_by_itself(state) do
+    ran = state.vm.started_at && DateTime.diff(State.now(), state.vm.started_at, :second)
+    monitor = Monitor.snapshot(state.username)
+
+    State.log(state, %{
+      outcome: :vm,
+      summary:
+        "The VM stopped without MWT stopping it" <>
+          if(ran, do: ", after #{EventDetails.duration(ran)}", else: ""),
+      details:
+        EventDetails.safely("a VM that stopped by itself", fn ->
+          [
+            vm_details(state, [
+              {"Ran for", ran && EventDetails.duration(ran)},
+              {"Found stopped at", Calendar.strftime(State.now(), "%Y-%m-%d %H:%M:%S UTC")}
+            ]),
+            EventDetails.section("Where its record is", [
+              {"In the VM",
+               "#{@boots}: a folder per boot, the newest before the next boot's for this one: " <>
+                 "the kernel's messages, and every 5 s the VM's memory and the processes " <>
+                 "holding the most of it"},
+              {"On this machine",
+               "#{Sockets.host_dir(state.username)}, once the VM starts again: bubble.log.1 " <>
+                 "(the relay's and msb's output) and console.log.1 (what the VM's kernel " <>
+                 "printed on its console, a panic's last words included). The two runs " <>
+                 "before are .2 and .3."},
+              {"msb's own logs of the VM",
+               Path.join([Msb.store(state.username), "sandboxes", state.vm.name, "logs"])}
+            ])
+            | Monitor.crash_details(monitor)
+          ]
+        end)
+    })
   end
 
   @doc """
@@ -758,6 +804,7 @@ defmodule MWTClient.Sandbox.Server.Machine do
         do: reset_sync(state),
         else: state
 
+    state = if stopped_by_itself?(state.vm, vm), do: log_stopped_by_itself(state), else: state
     log_checked(state.vm, vm)
 
     state

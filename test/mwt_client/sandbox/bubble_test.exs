@@ -15,6 +15,50 @@ defmodule MWTClient.Sandbox.BubbleTest do
     |> Enum.map(fn [_flag, from, to] -> {from, to} end)
   end
 
+  test "a start keeps what the three runs before it left: their output and their console" do
+    user = "bubble-runs-#{System.unique_integer([:positive])}"
+    dir = Sockets.ensure_host!(user)
+    logs = Path.join([Msb.store(user), "sandboxes", "mwt-abc", "logs"])
+    File.mkdir_p!(logs)
+
+    on_exit(fn ->
+      MWTClient.TestFolders.remove!(dir)
+      MWTClient.TestFolders.remove!(Path.dirname(Msb.store(user)))
+    end)
+
+    read = fn name ->
+      case File.read(Path.join(dir, name)) do
+        {:ok, text} -> text
+        {:error, :enoent} -> nil
+      end
+    end
+
+    for run <- 1..4 do
+      File.write!(Path.join(dir, "bubble.log"), "run #{run}")
+      File.write!(Path.join(logs, "kernel.log"), "console #{run}")
+      assert :ok = Bubble.keep_last_run(user, "mwt-abc")
+    end
+
+    assert {read.("bubble.log"), read.("bubble.log.1"), read.("bubble.log.2")} ==
+             {nil, "run 4", "run 3"}
+
+    assert {read.("bubble.log.3"), read.("bubble.log.4")} == {"run 2", nil}
+    assert {read.("console.log.1"), read.("console.log.3")} == {"console 4", "console 2"}
+
+    # A run that left nothing: its number stays empty, the others move on.
+    File.rm!(Path.join(logs, "kernel.log"))
+    assert :ok = Bubble.keep_last_run(user, "mwt-abc")
+    assert {read.("bubble.log.1"), read.("bubble.log.2")} == {nil, "run 4"}
+    assert {read.("console.log.1"), read.("console.log.2")} == {nil, "console 4"}
+
+    # Of a long console, its end: the last MiB.
+    File.write!(Path.join(logs, "kernel.log"), [String.duplicate("x", 1_048_576), "the end"])
+    assert :ok = Bubble.keep_last_run(user, "mwt-abc")
+    kept = read.("console.log.1")
+    assert byte_size(kept) == 1_048_576
+    assert String.ends_with?(kept, "xthe end")
+  end
+
   test "the VM's process gets namespaces of its own and nothing of your account" do
     words = Bubble.words(@spec_, ["start", "mwt-abc"])
 

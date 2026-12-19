@@ -104,7 +104,11 @@ defmodule MWTClient.Sandbox.MemoryControl do
 
   defp align(bytes), do: div(bytes + @alignment - 1, @alignment) * @alignment
 
-  @doc "Balance one running VM, returning its target and any control failure for the monitor."
+  @doc """
+  Balance one running VM, returning its limits and target, any control
+  failure, and this machine's available RAM (`host_available`, bytes) for
+  the monitor.
+  """
   def balance(username, guest, root \\ "/proc") do
     with {:ok, limits} <- Bubble.memory(username) do
       case host(root) do
@@ -116,7 +120,7 @@ defmodule MWTClient.Sandbox.MemoryControl do
           )
 
         host ->
-          resize(username, guest, host, limits)
+          username |> resize(guest, host, limits) |> Map.put(:host_available, host.available)
       end
     else
       {:error, reason} -> %{error: reason}

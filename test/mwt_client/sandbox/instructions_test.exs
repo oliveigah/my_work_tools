@@ -488,7 +488,7 @@ defmodule MWTClient.Sandbox.InstructionsTest do
     guides = Instructions.guides()
 
     assert Map.keys(guides) |> Enum.sort() ==
-             ~w(access handoff projects propose resources run timeline workspace)
+             ~w(access crashes handoff projects propose resources run timeline workspace)
 
     # Every guide is named in the text, or in another guide, so an agent
     # finds it; and every guide named exists.

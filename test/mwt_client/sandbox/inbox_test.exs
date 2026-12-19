@@ -82,7 +82,7 @@ defmodule MWTClient.Sandbox.InboxTest do
 
     for topic <- ["gone", "nope", "../AGENTS"] do
       assert {said, 1} = System.cmd(mwt, ["help", topic], stderr_to_stdout: true)
-      assert said =~ "mwt: there is no guide #{topic}. Guides: access handoff"
+      assert said =~ "mwt: there is no guide #{topic}. Guides: access crashes handoff"
     end
   end
 

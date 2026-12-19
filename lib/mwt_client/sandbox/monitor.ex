@@ -34,13 +34,15 @@ defmodule MWTClient.Sandbox.Monitor do
 
   require Logger
 
-  alias MWTClient.Sandbox.{Disks, MemoryControl, Projects, Server, Sockets}
+  alias MWTClient.Sandbox.{Disks, EventDetails, MemoryControl, Projects, Server, Sockets}
   alias MWTClient.Sandbox.Monitor.{Host, Sample}
   alias MWTClient.Sandbox.Server.State
   alias MWTClient.Vault.Store
 
   @interval_ms 5_000
   @tasks MWTClient.Sandbox.TaskSupervisor
+  # The samples a crash's record lists: five minutes.
+  @crash_points 60
 
   @type snapshot :: %{
           latest: Sample.t() | nil,
@@ -114,6 +116,73 @@ defmodule MWTClient.Sandbox.Monitor do
       pid -> GenServer.call(pid, :reclaim)
     end
   end
+
+  @doc """
+  What a snapshot says of the VM's last minutes, as sections of an
+  activity-log event (`MWTClient.Sandbox.EventDetails`): for a VM that
+  stopped by itself, while the snapshot still has the samples of the run
+  that ended. Its last sample (memory, what MWT last asked the VM to have,
+  this machine's available RAM, load, the busiest processes) and, a line
+  each, the last #{@crash_points} samples' memory. Empty without a sample.
+  """
+  @spec crash_details(snapshot()) :: [MWTClient.Sandbox.EventDetails.section()]
+  def crash_details(%{latest: nil}), do: []
+
+  def crash_details(%{latest: latest, history: history}) do
+    memory = latest.memory
+    control = latest.memory_control || %{}
+    {one, five, fifteen} = latest.load
+
+    [
+      EventDetails.section("Its last sample", [
+        {"Taken at", clock(latest.at) <> " UTC"},
+        {"Memory",
+         "used #{mib(memory.used)} MiB, cache #{mib(memory.cache)} MiB, " <>
+           "available #{mib(memory.available)} MiB of #{mib(memory.total)} MiB"},
+        {"RAM MWT asked for",
+         control[:target_mib] &&
+           "#{control.target_mib} MiB (boots with #{control.minimum_mib}, at most #{control.maximum_mib})"},
+        {"This machine's available RAM",
+         if(is_integer(control[:host_available]), do: "#{mib(control.host_available)} MiB")},
+        {"Load", "#{one} #{five} #{fifteen}, on #{latest.cpus} CPUs"},
+        {"Most memory", {:list, Enum.map(latest.processes_by_memory, &process_words/1)}},
+        {"Most CPU", {:list, Enum.map(latest.processes, &process_words/1)}}
+      ]),
+      EventDetails.section("Its last minutes, in MiB", [
+        {"Every #{div(@interval_ms, 1000)} s",
+         {:code, minutes(Enum.take(history, -@crash_points))}}
+      ])
+    ]
+  end
+
+  defp process_words(process) do
+    cpu = if process.cpu, do: ", #{Float.round(process.cpu * 1.0, 1)}% CPU", else: ""
+    "#{process.name} (#{process.pid}): #{mib(process.rss)} MiB#{cpu}"
+  end
+
+  defp minutes(points) do
+    header = ["time", "cpu %", "used", "cache", "free", "total", "asked", "host free"]
+
+    rows =
+      Enum.map(points, fn point ->
+        [
+          clock(point.at),
+          point.cpu && Float.round(point.cpu * 1.0, 1),
+          point.mem_used && mib(point.mem_used),
+          point.mem_cache && mib(point.mem_cache),
+          point[:mem_available] && mib(point.mem_available),
+          point[:mem_total] && mib(point.mem_total),
+          point[:mem_target_mib],
+          point[:host_available] && mib(point.host_available)
+        ]
+      end)
+
+    Enum.map_join([header | rows], "\n", fn row ->
+      Enum.map_join(row, " ", &String.pad_leading(to_string(&1 || "-"), 9))
+    end)
+  end
+
+  defp clock(at), do: Calendar.strftime(at, "%H:%M:%S")
 
   @impl true
   def init(opts) do

@@ -47,11 +47,13 @@
 #
 # It also starts `mwt ports --watch`, which tells MWT what listens in the VM
 # so its servers open on the user's machine. It needs bash, ss and socat,
-# keeps running after this script, and doesn't start twice.
+# keeps running after this script, and doesn't start twice. And, first of
+# all, `mwt-recorder`, which keeps what the VM does on its Cache disk, so a
+# crash doesn't take it: the same way, with python3.
 #
 # MWT_INBOX, HOME, MWT_ETC (for /etc) and MWT_CACHE (for /cache) can be set
-# to try it outside a VM; then the watcher isn't started, and Claude Code's
-# command isn't run.
+# to try it outside a VM; then neither the watcher nor the recorder is
+# started, and Claude Code's command isn't run.
 set -u
 inbox=${MWT_INBOX:-/mnt/mwt}
 block=$inbox/agents-block.md
@@ -124,6 +126,14 @@ unset mwt_vm_cli
 PROFILE
   } > "$etc/profile.d/mwt-vm.sh" ||
     { echo "mwt-boot: could not write $etc/profile.d/mwt-vm.sh" >&2; status=1; }
+fi
+
+# What the VM does, kept where its crash can't take it (/cache/mwt/boots):
+# first, so it records the rest of this script too. Its own session, so it
+# outlives the exec that runs this script; it doesn't start twice.
+if [ -z "${MWT_INBOX:-}" ] && [ -x "$inbox/bin/mwt-recorder" ] &&
+  command -v python3 >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
+  setsid python3 -I "$inbox/bin/mwt-recorder" </dev/null >/dev/null 2>&1 &
 fi
 
 put_copy() {

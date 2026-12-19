@@ -50,6 +50,8 @@ defmodule MWTClient.Sandbox.Bubble do
   alias MWTClient.Sandbox.{Msb, Seccomp, Sockets}
 
   @own_bwrap "/usr/lib/mwt/bwrap"
+  @kept_runs 3
+  @console_kept 1024 * 1024
 
   @type spec :: %{
           required(:username) => String.t(),
@@ -224,6 +226,7 @@ defmodule MWTClient.Sandbox.Bubble do
         kill_strays(spec.name)
         File.rm(Sockets.path(username, "start.out"))
         Sockets.ensure_host!(username)
+        keep_last_run(username, spec.name)
         File.rm(Sockets.host_path(username, "bubble.pid"))
 
         # The seccomp filter, written beside the launcher, on descriptor 3.
@@ -244,6 +247,48 @@ defmodule MWTClient.Sandbox.Bubble do
 
         await_start(username, System.monotonic_time(:millisecond) + seconds * 1_000)
     end
+  end
+
+  @doc """
+  Keeps what the VM's last run left, before a start writes over it, in
+  `Sockets.host_dir/1`: its `bubble.log` (the relay's and msb's output) as
+  `bubble.log.1`, and the last #{div(@console_kept, 1024 * 1024)} MiB of
+  its console (msb's `sandboxes/NAME/logs/kernel.log`: what its kernel
+  printed there, warnings and a panic's last words, which nothing in the
+  VM outlives) as `console.log.1`. The runs
+  before move up a number, to #{@kept_runs}: `.N` is always the run N
+  starts ago, either file missing when that run left none.
+  """
+  @spec keep_last_run(String.t(), String.t()) :: :ok
+  def keep_last_run(username, name) do
+    dir = Sockets.host_dir(username)
+
+    for file <- ["bubble.log", "console.log"],
+        n <- (@kept_runs - 1)..1//-1 do
+      older = Path.join(dir, "#{file}.#{n}")
+      newer = Path.join(dir, "#{file}.#{n + 1}")
+      if File.exists?(older), do: File.rename(older, newer), else: File.rm(newer)
+    end
+
+    File.rename(Path.join(dir, "bubble.log"), Path.join(dir, "bubble.log.1"))
+    console = Path.join([Msb.store(username), "sandboxes", name, "logs", "kernel.log"])
+
+    with {:ok, %File.Stat{size: size}} when size > 0 <- File.stat(console),
+         {:ok, file} <- File.open(console, [:read, :binary]) do
+      tail =
+        try do
+          :file.pread(file, max(size - @console_kept, 0), @console_kept)
+        after
+          File.close(file)
+        end
+
+      case tail do
+        {:ok, text} -> File.write(Path.join(dir, "console.log.1"), text)
+        _eof_or_error -> :ok
+      end
+    end
+
+    :ok
   end
 
   @doc """

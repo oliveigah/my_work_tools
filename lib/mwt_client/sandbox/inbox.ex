@@ -40,6 +40,10 @@ defmodule MWTClient.Sandbox.Inbox do
       the instructions as a block for the agents' own files, `/handoff` as
       a command and as a skill, and MWT's own OptMem `memo` while it is on
       (`MWTClient.Sandbox.Memory.vm_memo/0`);
+    * `bin/mwt-recorder` - what the VM was doing, which the boot script
+      starts: the kernel's messages and, every 5 s, its memory and the
+      processes holding the most, kept per boot on its Cache disk, so a
+      crash doesn't take them;
     * `host.md` - your machine, for writing host commands
       (`MWTClient.Sandbox.HostInfo`), written by `write_host/2`.
 
@@ -142,6 +146,7 @@ defmodule MWTClient.Sandbox.Inbox do
     put_changed(dir, "handoff-skill.md", Instructions.handoff_skill())
     put_changed(dir, "agents.manifest", MWTClient.Sandbox.Agents.manifest())
     put_changed(dir, "bin/mwt-boot", priv("mwt-boot"), 0o755)
+    put_changed(dir, "bin/mwt-recorder", priv("mwt-recorder"), 0o755)
 
     # MWT's own OptMem, while it is on: nothing of this machine's.
     if Keyword.get(opts, :optmem, true),

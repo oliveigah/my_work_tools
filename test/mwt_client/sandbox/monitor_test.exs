@@ -4,6 +4,7 @@ defmodule MWTClient.Sandbox.MonitorTest do
 
   alias MWTClient.Sandbox.{Monitor, Server, Sockets}
   alias MWTClient.Sandbox.Monitor.Host
+  alias MWTClient.Sandbox.Server.Machine
   alias MWTClient.Vault.Store
 
   @started ~U[2026-11-14 10:00:00Z]
@@ -292,6 +293,35 @@ defmodule MWTClient.Sandbox.MonitorTest do
 
     refute_received {:exec, _, _}
     assert_received {:sandbox_monitor, %{latest: nil, history: [_]}}
+  end
+
+  test "a VM that stops without MWT stopping it is logged with its last minutes and where its record is",
+       %{username: username, monitor: monitor} do
+    vm(username, :running)
+    sample(monitor, {:ok, output(1_000, 100)})
+    sample(monitor, {:ok, output(1_250, 105)})
+
+    server = :sys.get_state(Store.whereis(Server, username))
+    result = Machine.finished(server, :check, %{status: {:ok, :stopped}, image?: true})
+
+    assert [event | _] = result.recent_events
+    assert event.outcome == :vm
+    assert event.summary =~ "The VM stopped without MWT stopping it, after "
+    said = inspect(event.details, limit: :infinity, printable_limit: :infinity)
+
+    assert said =~ "/cache/mwt/boots"
+    assert said =~ Sockets.host_dir(username)
+    assert said =~ "used 292 MiB, cache 195 MiB, available 781 MiB of 976 MiB"
+    assert said =~ "init (1): 0 MiB, 50.0% CPU"
+    # A line a sample, under the names of its columns.
+    assert said =~ ~r/time +cpu % +used +cache +free +total +asked +host free/
+    assert said =~ ~r/\d\d:\d\d:\d\d +- +292 +195 +781 +976 +- +-/
+    assert said =~ ~r/\d\d:\d\d:\d\d +50\.0 +292 +195 +781 +976 +- +-/
+
+    # A stop MWT is making is no crash.
+    stopping = %{server | vm: %{server.vm | busy: :stop}}
+    after_stop = Machine.finished(stopping, :check, %{status: {:ok, :stopped}, image?: true})
+    assert Map.get(after_stop, :recent_events) == Map.get(server, :recent_events)
   end
 
   test "what the VM costs this machine, from its bubble down",

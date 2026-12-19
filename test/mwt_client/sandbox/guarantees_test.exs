@@ -644,6 +644,7 @@ defmodule MWTClient.Sandbox.GuaranteesTest do
                MWTClient.Sandbox.Instructions.handoff_skill()
 
       assert Bitwise.band(File.stat!(Path.join(inbox, "bin/mwt-boot")).mode, 0o111) != 0
+      assert Bitwise.band(File.stat!(Path.join(inbox, "bin/mwt-recorder")).mode, 0o111) != 0
 
       # MWT's own OptMem, never this machine's.
       assert File.read!(Path.join(inbox, "bin/memo")) ==

@@ -385,7 +385,7 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
       assert List.last(history).at == @at
     end
 
-    test "a point is what the charts draw" do
+    test "a point is what the charts draw, and what a crash's record shows of memory" do
       {sample, _} =
         Sample.build(
           reading([], %{at_ms: 0, rss: 3_000, cores: 8, clk_tck: 100, processes: %{}}),
@@ -397,6 +397,10 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
                cpu: nil,
                mem_used: sample.memory.used,
                mem_cache: sample.memory.cache,
+               mem_total: sample.memory.total,
+               mem_available: sample.memory.available,
+               mem_target_mib: nil,
+               host_available: nil,
                host_rss: 3_000,
                host_cpu: nil,
                rx_rate: nil,
@@ -404,6 +408,11 @@ defmodule MWTClient.Sandbox.Monitor.SampleTest do
              }
 
       assert %{host_rss: nil, host_cpu: nil} = Sample.point(%{sample | host: nil})
+
+      controlled = %{sample | memory_control: %{target_mib: 6144, host_available: 5 * 1024 ** 3}}
+
+      assert %{mem_target_mib: 6144, host_available: 5_368_709_120} =
+               Sample.point(controlled)
     end
   end
 end

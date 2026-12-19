@@ -253,6 +253,20 @@ network card, which msb doesn't offer.
   VM's kernel frees its cold cache, least recently used first
   (`memory.reclaim`), then packs its pages (`compact_memory`), so both
   come back. Nothing else clears the VM's cache.
+- **A crash leaves its record.** The VM's kernel reboots at once when it
+  panics (`panic=-1`, as libkrun boots it), and the VM keeps no log, so
+  what led there would go with it. `mwt-recorder`, which the boot script
+  starts, writes the kernel's messages and, every 5 s, the VM's memory,
+  its zones' free memory and the processes holding the most, into the
+  Cache disk (`/cache/mwt/boots`, a folder for each of the last 10 boots),
+  each write synced, so a crash costs at most its last seconds. A panic's
+  own words reach only the console, which msb writes here: each start
+  keeps the last MiB of it, and the relay's and msb's output, of the three
+  runs before (`console.log.N`, `bubble.log.N`, beside the VM's sockets).
+  A VM found stopped that MWT didn't stop is an activity-log event with
+  the monitor's last minutes (the VM's memory, what MWT asked it to have,
+  this machine's free RAM) and where the rest is, while the monitor still
+  has them: they are kept nowhere else.
 - **A page the VM opens, opens here once you allow it.** The VM's
   `BROWSER` and `xdg-open` lead to `mwt open`, so a program that opens a
   browser asks with or without an agent at work: a login Zed's agent

@@ -1,0 +1,376 @@
+#!/usr/bin/env -S python3 -I
+# mwt-recorder: what the VM was doing, kept where a crash can't take it.
+# Written by MWT to /mnt/mwt/bin/mwt-recorder and started by its boot script
+# (mwt-boot) after every boot, as root, in a session of its own. It doesn't
+# start twice.
+#
+# The VM's kernel reboots at once when it panics (`panic=-1`, as libkrun
+# boots it), and the VM keeps no log of its own, so what led to a crash
+# would go with it. This writes, for each boot, into a folder of the Cache
+# disk (/cache/mwt/boots/BOOTED-ID/, BOOTED the time the kernel started, in
+# UTC, ID the start of its boot id):
+#
+#   boot.txt      which boot and which VM (/etc/mwt-vm), and each time this
+#                 recorder started in it;
+#   kernel.log    the kernel's messages from its start (/dev/kmsg), each
+#                 with the time it was logged, as they come: OOM kills,
+#                 hung tasks, warnings;
+#   samples.log   every 5 s: the VM's memory as its kernel counts it, what
+#                 each memory zone has free (the kernel's own allocations
+#                 fit only in the RAM the VM booted with), the load, and the
+#                 processes holding the most memory, with their commands.
+#
+# Each write is synced to the disk before the next, so a crash loses at most
+# the last few seconds. A file past 4 MiB moves to NAME.1.log, and only the
+# newest 10 boots are kept: at most 16 MiB a boot.
+#
+# MWT_RECORDER_DIR, MWT_RECORDER_PROC (for /proc), MWT_RECORDER_KMSG,
+# MWT_RECORDER_LOCK, MWT_VM_FILE, MWT_RECORDER_INTERVAL (seconds),
+# MWT_RECORDER_SAMPLES (stop after that many) and MWT_RECORDER_MAX_BYTES can
+# be set to try it outside a VM.
+
+import errno
+import fcntl
+import os
+import re
+import select
+import shutil
+import signal
+import sys
+import time
+
+DIR = os.environ.get("MWT_RECORDER_DIR", "/cache/mwt/boots")
+PROC = os.environ.get("MWT_RECORDER_PROC", "/proc")
+KMSG = os.environ.get("MWT_RECORDER_KMSG", "/dev/kmsg")
+LOCK = os.environ.get("MWT_RECORDER_LOCK", "/run/mwt-recorder.lock")
+VM_FILE = os.environ.get("MWT_VM_FILE", "/etc/mwt-vm")
+INTERVAL = float(os.environ.get("MWT_RECORDER_INTERVAL", "5"))
+SAMPLES = int(os.environ.get("MWT_RECORDER_SAMPLES", "0"))
+MAX_BYTES = int(os.environ.get("MWT_RECORDER_MAX_BYTES", str(4 * 1024 * 1024)))
+KEEP_BOOTS = 10
+TOP = 10
+COMMAND_CHARS = 240
+BOOT_NAME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-[0-9a-f]{8}$")
+LEVELS = ["emerg", "alert", "crit", "err", "warn", "notice", "info", "debug"]
+MIB = 1024 * 1024
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read().decode("utf-8", "replace")
+
+
+def utc(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+class Log:
+    """A file of the boot's folder: appended to, synced after each write,
+    moved to NAME.1.log once past MAX_BYTES."""
+
+    def __init__(self, folder, name):
+        self.path = os.path.join(folder, name + ".log")
+        self.old = os.path.join(folder, name + ".1.log")
+        self.file = open(self.path, "ab")
+
+    def write(self, text):
+        data = text.encode("utf-8", "replace")
+        if self.file.tell() > 0 and self.file.tell() + len(data) > MAX_BYTES:
+            self.file.close()
+            os.replace(self.path, self.old)
+            self.file = open(self.path, "ab")
+        self.file.write(data)
+        self.file.flush()
+        os.fdatasync(self.file.fileno())
+
+
+def boot_id():
+    try:
+        return read(os.path.join(PROC, "sys/kernel/random/boot_id")).strip()
+    except OSError:
+        return "unknown"
+
+
+def booted_at():
+    for line in read(os.path.join(PROC, "stat")).splitlines():
+        if line.startswith("btime "):
+            return int(line.split()[1])
+    return int(time.time() - float(read(os.path.join(PROC, "uptime")).split()[0]))
+
+
+def folder_for(booted, ident):
+    hexes = re.sub(r"[^0-9a-f]", "", ident.lower())[:8].ljust(8, "0")
+    name = time.strftime("%Y-%m-%dT%H-%M-%SZ", time.gmtime(booted)) + "-" + hexes
+    return os.path.join(DIR, name)
+
+
+def sync_dir(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def prune(keep):
+    """Only the newest boots stay, and never the one being recorded."""
+    names = sorted(n for n in os.listdir(DIR) if BOOT_NAME.match(n))
+    for name in names[:-KEEP_BOOTS]:
+        if os.path.join(DIR, name) != keep:
+            shutil.rmtree(os.path.join(DIR, name), ignore_errors=True)
+
+
+def describe_boot(folder, ident, booted):
+    path = os.path.join(folder, "boot.txt")
+    lines = []
+    if not os.path.exists(path):
+        lines.append("boot_id=%s\n" % ident)
+        lines.append("booted=%s\n" % utc(booted))
+        try:
+            lines.append("kernel=%s\n" % read(os.path.join(PROC, "sys/kernel/osrelease")).strip())
+        except OSError:
+            pass
+        try:
+            for line in read(VM_FILE).splitlines():
+                if line.startswith(("id=", "created=", "image=", "name=")):
+                    lines.append("vm_" + line + "\n")
+        except OSError:
+            pass
+    lines.append("recorder_started=%s\n" % utc(time.time()))
+    with open(path, "ab") as f:
+        f.write("".join(lines).encode("utf-8", "replace"))
+        f.flush()
+        os.fdatasync(f.fileno())
+
+
+# /dev/kmsg: one record a read, `LEVEL,SEQ,MICROSECONDS,FLAGS;TEXT`, then
+# lines of key=value starting with a space, which are left out. A regular
+# file in its place (to try it) is read whole, once. Records logged at or
+# before `after` (seconds since boot) are already in the file: a recorder
+# started again in the same boot goes on from there.
+def kernel_lines(data, booted, after=None):
+    out = []
+    for record in data.split("\n"):
+        if not record or record.startswith(" "):
+            continue
+        head, _, text = record.partition(";")
+        fields = head.split(",")
+        try:
+            level = LEVELS[int(fields[0]) & 7]
+            usec = int(fields[2])
+        except (IndexError, ValueError):
+            out.append(record + "\n")
+            continue
+        if after is not None and usec / 1_000_000 <= after:
+            continue
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(booted + usec // 1_000_000))
+        at += ".%03dZ" % (usec % 1_000_000 // 1000)
+        out.append("%s [%12.6f] %s: %s\n" % (at, usec / 1_000_000, level, text))
+    return "".join(out)
+
+
+def last_logged(path):
+    """The time since boot of the last message in a kernel.log, or None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(f.tell() - 8192, 0))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        found = re.search(r"\[\s*(\d+\.\d+)\]", line)
+        if found:
+            return float(found.group(1))
+    return None
+
+
+class Kernel:
+    def __init__(self, log, booted):
+        self.log = log
+        self.booted = booted
+        self.after = last_logged(log.path)
+        if self.after is None:
+            self.after = last_logged(log.old)
+        self.fd = None
+        try:
+            if os.path.isfile(KMSG):
+                self.log.write(kernel_lines(read(KMSG), booted, self.after))
+            else:
+                self.fd = os.open(KMSG, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as error:
+            self.log.write("mwt-recorder: can't read %s: %s\n" % (KMSG, error))
+
+    def drain(self):
+        if self.fd is None:
+            return
+        records = []
+        while True:
+            try:
+                data = os.read(self.fd, 8192)
+            except BlockingIOError:
+                break
+            except OSError as error:
+                # EPIPE: records were overwritten before they were read.
+                if error.errno == errno.EPIPE:
+                    records.append("mwt-recorder: kernel messages were lost before they were read")
+                    continue
+                raise
+            if not data:
+                break
+            records.append(data.decode("utf-8", "replace").rstrip("\n"))
+        if records:
+            lines = kernel_lines("\n".join(records), self.booted, self.after)
+            if lines:
+                self.log.write(lines)
+
+    def wait(self, seconds):
+        if self.fd is None:
+            time.sleep(max(seconds, 0))
+            return
+        select.select([self.fd], [], [], max(seconds, 0))
+
+
+def meminfo():
+    values = {}
+    for line in read(os.path.join(PROC, "meminfo")).splitlines():
+        name, _, rest = line.partition(":")
+        parts = rest.split()
+        if parts and parts[0].isdigit():
+            values[name] = int(parts[0]) // 1024
+    return values
+
+
+def zones():
+    found, zone, free = [], None, None
+    for line in read(os.path.join(PROC, "zoneinfo")).splitlines():
+        words = line.split()
+        if line.startswith("Node ") and len(words) >= 4:
+            zone, free = words[3], None
+        elif zone and words[:2] == ["pages", "free"]:
+            free = int(words[2])
+        elif zone and words[:1] == ["managed"] and free is not None:
+            if int(words[1]) > 0:
+                found.append((zone, free, int(words[1])))
+            zone = None
+    return found
+
+
+def processes(page):
+    found = []
+    for name in os.listdir(PROC):
+        if not name.isdigit():
+            continue
+        base = os.path.join(PROC, name)
+        try:
+            rss = int(read(os.path.join(base, "statm")).split()[1]) * page
+            if rss == 0:
+                continue
+            comm = read(os.path.join(base, "comm")).strip()
+            command = read(os.path.join(base, "cmdline")).replace("\0", " ").strip()
+        except (OSError, IndexError, ValueError):
+            continue
+        found.append((rss, int(name), comm, command))
+    found.sort(reverse=True)
+    return found
+
+
+def sample(page):
+    now = time.time()
+    m = meminfo()
+    uptime = float(read(os.path.join(PROC, "uptime")).split()[0])
+    load = " ".join(read(os.path.join(PROC, "loadavg")).split()[:3])
+    procs = processes(page)
+
+    def mib(key):
+        return m.get(key, "?")
+
+    lines = [
+        "@ %s up %d s, load %s, %d processes\n" % (utc(now), uptime, load, len(procs)),
+        "memory MiB: total %s available %s free %s anon %s cache %s shmem %s "
+        "slab %s (unreclaimable %s) page-tables %s committed %s\n"
+        % (
+            mib("MemTotal"), mib("MemAvailable"), mib("MemFree"), mib("AnonPages"),
+            mib("Cached"), mib("Shmem"), mib("Slab"), mib("SUnreclaim"),
+            mib("PageTables"), mib("Committed_AS"),
+        ),
+    ]
+    try:
+        lines.append(
+            "zones MiB free/size: %s\n"
+            % " ".join(
+                "%s %d/%d" % (zone, free * page // MIB, managed * page // MIB)
+                for zone, free, managed in zones()
+            )
+        )
+    except OSError:
+        pass
+    for rss, pid, comm, command in procs[:TOP]:
+        if len(command) > COMMAND_CHARS:
+            command = command[:COMMAND_CHARS] + "..."
+        lines.append("  %7d MiB  %-7d %s: %s\n" % (rss // MIB, pid, comm, command or "[" + comm + "]"))
+    return "".join(lines)
+
+
+def main():
+    try:
+        os.makedirs(os.path.dirname(LOCK) or ".", exist_ok=True)
+        lock = open(LOCK, "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+    except OSError as error:
+        print("mwt-recorder: can't take %s: %s" % (LOCK, error), file=sys.stderr)
+        return 1
+
+    # What it records matters most when memory runs out: the kernel kills
+    # others first.
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("-900")
+    except OSError:
+        pass
+
+    ident = boot_id()
+    booted = booted_at()
+    folder = folder_for(booted, ident)
+    os.makedirs(folder, exist_ok=True)
+    sync_dir(DIR)
+    prune(folder)
+    describe_boot(folder, ident, booted)
+    samples = Log(folder, "samples")
+    kernel = Kernel(Log(folder, "kernel"), booted)
+    sync_dir(folder)
+
+    def stopped(signum, _frame):
+        samples.write("@ %s recorder stopped by signal %d\n" % (utc(time.time()), signum))
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stopped)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+    page = os.sysconf("SC_PAGE_SIZE")
+    taken = 0
+    due = time.monotonic()
+    while True:
+        kernel.drain()
+        if time.monotonic() >= due:
+            try:
+                samples.write(sample(page))
+            except Exception as error:  # a sample that fails must not end the record
+                samples.write("@ %s sample failed: %r\n" % (utc(time.time()), error))
+            taken += 1
+            if SAMPLES and taken >= SAMPLES:
+                kernel.drain()
+                return 0
+            due += INTERVAL
+            if due < time.monotonic():
+                due = time.monotonic() + INTERVAL
+        kernel.wait(due - time.monotonic())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

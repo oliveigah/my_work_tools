@@ -183,6 +183,9 @@ This VM runs VMs of its own (microsandbox, QEMU, an emulator) only when
 the user turned on *VMs inside the VM*: then `/dev/kvm` exists. If a task
 needs it and it is missing, tell the user rather than work around it.
 
+When the VM crashed, restarted by itself or killed a process for lack of
+RAM, `mwt help crashes` says where each boot's record is.
+
 MWT's MCP server `mwt` (already set up) reads and writes the user's notes,
 diagrams and flash cards, and adds HTTP request samples; its guides, at
 `mwt://guides/…`, say how. Make them when the user asks, and give them the

@@ -77,11 +77,20 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
           host: %{rss: integer() | nil, cpu: float() | nil, cores: pos_integer()} | nil
         }
 
+  @typedoc """
+  What the history keeps of a sample. `mem_target_mib` is the RAM MWT
+  last asked the VM to have, and `host_available` this machine's available
+  RAM, both from `MWTClient.Sandbox.MemoryControl`, nil without it.
+  """
   @type point :: %{
           at: DateTime.t(),
           cpu: float() | nil,
           mem_used: integer() | nil,
           mem_cache: integer() | nil,
+          mem_total: integer() | nil,
+          mem_available: integer() | nil,
+          mem_target_mib: integer() | nil,
+          host_available: integer() | nil,
           host_rss: integer() | nil,
           host_cpu: float() | nil,
           rx_rate: float() | nil,
@@ -443,11 +452,17 @@ defmodule MWTClient.Sandbox.Monitor.Sample do
   @doc "What the charts keep of a sample."
   @spec point(t()) :: point()
   def point(sample) do
+    control = sample.memory_control || %{}
+
     %{
       at: sample.at,
       cpu: sample.cpu,
       mem_used: sample.memory.used,
       mem_cache: sample.memory.cache,
+      mem_total: sample.memory.total,
+      mem_available: sample.memory.available,
+      mem_target_mib: control[:target_mib],
+      host_available: control[:host_available],
       host_rss: sample.host && sample.host.rss,
       host_cpu: sample.host && sample.host.cpu,
       rx_rate: sample.network.rx_rate,
